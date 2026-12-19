@@ -24,7 +24,6 @@ public class FilterChain { //Runs registered filters
         return true;
     }
 
-    // Returns the first registered filter matching the given type, or null
     public <T extends Filter> T findFilter(Class<T> type) {
         for (Filter filter : filters) {
             if (type.isInstance(filter)) {

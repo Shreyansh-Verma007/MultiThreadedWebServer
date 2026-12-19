@@ -4,9 +4,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
 
-/**
- * Thread-safe runtime metrics for request throughput, latency, status codes, and rejections.
- */
 public class ServerMetrics {
     private final LongAdder totalRequests = new LongAdder();
     private final AtomicInteger activeRequests = new AtomicInteger(0);
@@ -79,12 +76,7 @@ public class ServerMetrics {
         return maxLatencyNanos.get() / 1_000_000.0;
     }
 
-    /**
-     * Computes requests per second since the previous call to this method.
-     *
-     * @return estimated requests per second over the elapsed interval
-     */
-    public synchronized double sampleRps() {
+    public synchronized double sampleRps() { // RPS since previous call
         long now = System.nanoTime();
         long currentRequests = totalRequests.sum();
         double elapsedSeconds = (now - lastSampleTimeNanos) / 1_000_000_000.0;

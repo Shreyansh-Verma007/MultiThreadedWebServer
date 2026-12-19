@@ -218,8 +218,6 @@ public class ServerIntegrationTest {
         try (Socket socket = new Socket("localhost", port)) {
             socket.setSoTimeout(3000);
             OutputStream out = socket.getOutputStream();
-
-            // First request keeps connection open (HTTP/1.1 default), second closes it
             String twoRequests = "GET /api/test HTTP/1.1\r\nHost: localhost\r\n\r\n"
                     + "GET /api/test HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
             out.write(twoRequests.getBytes(StandardCharsets.ISO_8859_1));

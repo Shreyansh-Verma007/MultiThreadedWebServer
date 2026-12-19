@@ -64,9 +64,6 @@ public class HttpResponse {
         this.headers.put("Content-Length", String.valueOf(this.body.length));
     }
 
-    /**
-     * Compresses the response body with gzip when the payload is large enough and compressible.
-     */
     public void compressGzip() {
         if (body.length < 256 || headers.containsKey("Content-Encoding")) {
             return;
@@ -86,9 +83,7 @@ public class HttpResponse {
                 this.headers.put("Vary", "Accept-Encoding");
                 this.headers.put("Content-Length", String.valueOf(compressed.length));
             }
-        } catch (IOException ignored) {
-            // Fall back to uncompressed body
-        }
+        } catch (IOException ignored) {} // fall back to uncompressed body
     }
 
     private static boolean isCompressible(String contentType) {

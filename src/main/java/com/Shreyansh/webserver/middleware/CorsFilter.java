@@ -5,9 +5,6 @@ import com.Shreyansh.webserver.http.HttpRequest;
 import com.Shreyansh.webserver.http.HttpResponse;
 import com.Shreyansh.webserver.http.HttpStatus;
 
-/**
- * Adds CORS headers to responses and short-circuits OPTIONS preflight requests.
- */
 public class CorsFilter implements Filter {
     @Override
     public boolean filter(HttpRequest request, HttpResponse response) {

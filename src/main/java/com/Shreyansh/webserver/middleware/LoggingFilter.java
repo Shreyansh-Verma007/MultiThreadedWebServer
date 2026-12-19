@@ -5,9 +5,6 @@ import com.Shreyansh.webserver.http.HttpResponse;
 
 import java.util.logging.Logger;
 
-/**
- * Logs incoming HTTP requests before routing.
- */
 public class LoggingFilter implements Filter {
     private static final Logger LOGGER = Logger.getLogger(LoggingFilter.class.getName());
 
