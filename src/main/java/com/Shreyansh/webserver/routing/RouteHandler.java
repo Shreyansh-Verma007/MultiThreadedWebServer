@@ -5,5 +5,6 @@ import com.Shreyansh.webserver.http.HttpResponse;
 
 @FunctionalInterface
 public interface RouteHandler {
+
     HttpResponse handle(HttpRequest request);
 }

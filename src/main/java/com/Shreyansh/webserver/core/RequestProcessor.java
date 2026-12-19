@@ -6,10 +6,22 @@ import com.Shreyansh.webserver.http.*;
 import com.Shreyansh.webserver.middleware.FilterChain;
 import com.Shreyansh.webserver.routing.Router;
 
-import java.io.*;
+import java.io.BufferedInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.Socket;
+import java.util.Map;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
+/**
+ * Per-connection worker task that parses a single HTTP request, executes the
+ * middleware pipeline, dispatches to a controller or static file, and writes the response.
+ */
 public class RequestProcessor implements Runnable {
+    private static final Logger LOGGER = Logger.getLogger(RequestProcessor.class.getName());
+
     private final Socket client;
     private final Router router;
     private final FilterChain filterChain;
@@ -25,26 +37,47 @@ public class RequestProcessor implements Runnable {
     @Override
     public void run() {
         try {
-            InputStream inputStream = client.getInputStream();
+            InputStream inputStream = new BufferedInputStream(client.getInputStream());
             OutputStream outputStream = client.getOutputStream();
 
             String clientIp = client.getInetAddress().getHostAddress();
             if (clientIp == null) clientIp = "0.0.0.0";
-            HttpRequest request = HttpParser.parseRequest(inputStream, clientIp);
+
+            HttpRequest request;
+            try {
+                request = HttpParser.parseRequest(inputStream, clientIp);
+            } catch (HttpParser.HttpParseException e) {
+                HttpResponse errorResponse = new HttpResponse();
+                errorResponse.setStatus(e.getStatus());
+                errorResponse.addHeaders("Content-Type", "application/json");
+                errorResponse.setBody("{\"error\": \"" + escapeJson(e.getStatus().getMessage()) + "\"}");
+                errorResponse.send(outputStream);
+                return;
+            }
 
             if (request == null) {
                 return;
             }
 
-            System.out.println("Received: " + request.getMethod() + " " + request.getPath());
+            LOGGER.fine("Received: " + request.getMethod() + " " + request.getPath());
 
-            HttpResponse response = new HttpResponse();
-            if (filterChain.execute(request, response)) {
+            HttpResponse filterResponse = new HttpResponse();
+            HttpResponse response = filterResponse;
+            if (filterChain.execute(request, filterResponse)) {
                 response = router.route(request);
+                // Preserve headers added by filters (e.g., X-RateLimit-*) on the routed response
+                for (Map.Entry<String, String> entry : filterResponse.getHeaders().entrySet()) {
+                    if (!response.getHeaders().containsKey(entry.getKey())) {
+                        response.addHeaders(entry.getKey(), entry.getValue());
+                    }
+                }
                 if (response.getStatus() == HttpStatus.NOT_FOUND &&
-                        request.getMethod() == HttpMethod.GET) {
+                        (request.getMethod() == HttpMethod.GET || request.getMethod() == HttpMethod.HEAD)) {
 
-                    String path = request.getPath().equals("/") ? "/index.html" : request.getPath();
+                    String rawPath = request.getPath();
+                    int queryIndex = rawPath.indexOf('?');
+                    String pathOnly = queryIndex != -1 ? rawPath.substring(0, queryIndex) : rawPath;
+                    String path = pathOnly.equals("/") ? "/index.html" : pathOnly;
 
                     try {
                         LRUCache.CachedFile file = fileHandler.get(path);
@@ -53,27 +86,36 @@ public class RequestProcessor implements Runnable {
                             response.setStatus(HttpStatus.OK);
                             response.setBody(file.data, file.contentType);
                         }
+                    } catch (SecurityException e) {
+                        LOGGER.warning("Forbidden static file request: " + e.getMessage());
+                        response.setStatus(HttpStatus.FORBIDDEN);
+                        response.addHeaders("Content-Type", "application/json");
+                        response.setBody("{\"error\": \"Forbidden\"}");
                     } catch (Exception e) {
-                        System.err.println("File read error: " + e.getMessage());
+                        LOGGER.log(Level.WARNING, "File read error", e);
                         response.setStatus(HttpStatus.INTERNAL_ERROR);
+                        response.addHeaders("Content-Type", "application/json");
+                        response.setBody("{\"error\": \"Internal Server Error\"}");
                     }
                 }
             }
 
-            response.send(outputStream);
-        }
-        catch (IOException e) {
-            System.err.println("Error processing client: " + e.getMessage());
-        }
-        finally {
+            boolean includeBody = request.getMethod() != HttpMethod.HEAD;
+            response.send(outputStream, includeBody);
+        } catch (IOException e) {
+            LOGGER.log(Level.FINE, "Error processing client", e);
+        } finally {
             try {
                 if (client != null && !client.isClosed()) {
                     client.close();
                 }
-            }
-            catch (IOException e) {
-                System.err.println("Error closing client socket: " + e.getMessage());
+            } catch (IOException e) {
+                LOGGER.log(Level.FINE, "Error closing client socket", e);
             }
         }
+    }
+
+    private static String escapeJson(String value) {
+        return value.replace("\\", "\\\\").replace("\"", "\\\"");
     }
 }

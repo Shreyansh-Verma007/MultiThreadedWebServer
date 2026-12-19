@@ -1,12 +1,30 @@
 package com.Shreyansh.webserver.http;
 
+// HTTP status codes and standard reason phrases emitted by the server.
 public enum HttpStatus {
-    OK(200, "Ok"),
+    OK(200, "OK"),
+
     BAD_REQUEST(400, "Bad Request"),
+
+    FORBIDDEN(403, "Forbidden"),
+
     NOT_FOUND(404, "Not Found"),
+
     METHOD_NOT_ALLOWED(405, "Method Not Allowed"),
+
+    PAYLOAD_TOO_LARGE(413, "Payload Too Large"),
+
+    URI_TOO_LONG(414, "URI Too Long"),
+
     TOO_MANY_REQUESTS(429, "Too Many Requests"),
-    INTERNAL_ERROR(500, "Internal Server Error");
+
+    REQUEST_HEADER_FIELDS_TOO_LARGE(431, "Request Header Fields Too Large"),
+
+    INTERNAL_ERROR(500, "Internal Server Error"),
+
+    NOT_IMPLEMENTED(501, "Not Implemented"),
+
+    SERVICE_UNAVAILABLE(503, "Service Unavailable");
 
     private final int code;
     private final String message;

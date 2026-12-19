@@ -5,13 +5,15 @@ import com.Shreyansh.webserver.annotations.GetMapping;
 import com.Shreyansh.webserver.http.HttpRequest;
 import com.Shreyansh.webserver.http.HttpResponse;
 
+import java.lang.management.ManagementFactory;
+
 @RestController
 public class DemoController {
 
-    // Demonstrating the custom @GetMapping annotation!
     @GetMapping("/api/status")
     public HttpResponse getStatus(HttpRequest request) {
-        String jsonResponse = "{\"status\": \"Online\", \"framework\": \"MultithreadedWebServer v1.0\", \"activeThreads\": 12}";
+        int activeThreads = ManagementFactory.getThreadMXBean().getThreadCount();
+        String jsonResponse = "{\"status\": \"Online\", \"framework\": \"MultithreadedWebServer v1.0.0\", \"activeThreads\": " + activeThreads + "}";
         
         HttpResponse response = new HttpResponse();
         response.addHeaders("Content-Type", "application/json");

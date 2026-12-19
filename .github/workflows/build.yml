@@ -25,11 +25,10 @@ jobs:
     - name: Setup Gradle
       uses: gradle/actions/setup-gradle@v3
       
-    - name: Build and Test with Gradle Wrapper
+    - name: Build, Test, and Validate Javadoc
       run: |
-        sed -i 's/\r$//' gradlew
         chmod +x gradlew
-        ./gradlew build
+        ./gradlew build javadoc
       
     - name: Upload JAR Artifact
       uses: actions/upload-artifact@v4

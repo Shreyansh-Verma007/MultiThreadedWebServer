@@ -2,53 +2,76 @@ package com.Shreyansh.webserver.cache;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.Objects;
+import java.util.logging.Logger;
 
 public class StaticFileHandler {
+    private static final Logger LOGGER = Logger.getLogger(StaticFileHandler.class.getName());
     private final String staticDirectory = "src/main/resources";
     private final LRUCache cache;
 
-    // Maximum file size to load into memory (50 MB) — prevents OOM from huge files
     private static final long MAX_FILE_SIZE = 52_428_800;
 
     public StaticFileHandler(LRUCache cache) {
-        this.cache = cache;
+        this.cache = Objects.requireNonNull(cache, "cache must not be null");
     }
 
     public LRUCache.CachedFile get(String requestPath) throws IOException {
-        LRUCache.CachedFile cachedFile = cache.get(requestPath);
+        String cleanPath = sanitizeAndDecodePath(requestPath);
+
+        LRUCache.CachedFile cachedFile = cache.get(cleanPath);
         if (cachedFile != null) {
-            System.out.println("cache hit - Served the file from cache: " + requestPath);
+            LOGGER.fine("cache hit - Served the file from cache: " + cleanPath);
             return cachedFile;
         }
 
-        String relativePath = requestPath.startsWith("/") ? requestPath.substring(1) : requestPath;
+        String relativePath = cleanPath.startsWith("/") ? cleanPath.substring(1) : cleanPath;
+        if (relativePath.isEmpty()) {
+            return null;
+        }
 
-        if (relativePath.contains("..")) {
+        Path root = Paths.get(staticDirectory).toAbsolutePath().normalize();
+        Path resolvedPath = root.resolve(relativePath).normalize();
+
+        if (!resolvedPath.startsWith(root)) {
             throw new SecurityException("Unauthorized access attempt: " + requestPath);
         }
 
         byte[] fileBytes = null;
 
-        Path root = Paths.get(staticDirectory);
-        Path resolvedPath = root.resolve(relativePath).normalize();
+        if (Files.exists(resolvedPath) && !Files.isDirectory(resolvedPath)) {
+            // Protect against symlink escapes outside the static root
+            Path realRoot = root.toRealPath();
+            Path realPath = resolvedPath.toRealPath();
+            if (!realPath.startsWith(realRoot)) {
+                throw new SecurityException("Unauthorized symlink access attempt: " + requestPath);
+            }
 
-        if (Files.exists(resolvedPath) && !Files.isDirectory(resolvedPath) && resolvedPath.startsWith(root)) {
-            // Reject files that exceed the safety limit
-            long fileSize = Files.size(resolvedPath);
+            long fileSize = Files.size(realPath);
             if (fileSize > MAX_FILE_SIZE) {
-                System.err.println("File too large to serve (" + fileSize + " bytes): " + requestPath);
+                LOGGER.warning("File too large to serve (" + fileSize + " bytes): " + cleanPath);
                 return null;
             }
-            System.out.println("cache miss - Served the file from hard disk: " + requestPath);
-            fileBytes = Files.readAllBytes(resolvedPath);
+            LOGGER.fine("cache miss - Served the file from disk: " + cleanPath);
+            fileBytes = Files.readAllBytes(realPath);
         } else {
-            try (InputStream is = getClass().getClassLoader().getResourceAsStream(relativePath)) {
-                if (is != null) {
-                    System.out.println("cache miss - Served the file from JAR classpath: " + requestPath);
-                    fileBytes = is.readAllBytes();
+            String normalizedRelative = relativePath.replaceAll("/{2,}", "/");
+            if (!normalizedRelative.endsWith("/")) {
+                try (InputStream is = getClass().getClassLoader().getResourceAsStream(normalizedRelative)) {
+                    if (is != null) {
+                        byte[] data = is.readNBytes((int) MAX_FILE_SIZE + 1);
+                        if (data.length > MAX_FILE_SIZE) {
+                            LOGGER.warning("Classpath resource too large to serve: " + cleanPath);
+                            return null;
+                        }
+                        LOGGER.fine("cache miss - Served the file from JAR classpath: " + cleanPath);
+                        fileBytes = data;
+                    }
                 }
             }
         }
@@ -57,10 +80,35 @@ public class StaticFileHandler {
             return null;
         }
 
-        String contentType = determineContentType(requestPath);
-        cache.put(requestPath, fileBytes, contentType);
+        String contentType = determineContentType(cleanPath);
+        cache.put(cleanPath, fileBytes, contentType);
 
         return new LRUCache.CachedFile(fileBytes, contentType);
+    }
+
+    private String sanitizeAndDecodePath(String rawPath) {
+        int queryIndex = rawPath.indexOf('?');
+        String pathOnly = queryIndex != -1 ? rawPath.substring(0, queryIndex) : rawPath;
+        if (pathOnly.indexOf('\0') != -1) {
+            throw new SecurityException("Null byte in path");
+        }
+        String decoded;
+        try {
+            // Preserve literal '+' characters when decoding percent-encoded path segments
+            decoded = URLDecoder.decode(pathOnly.replace("+", "%2B"), StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            throw new SecurityException("Malformed URL encoding in path: " + rawPath);
+        }
+        if (decoded.indexOf('\0') != -1 || decoded.indexOf('\\') != -1) {
+            throw new SecurityException("Illegal character in path: " + rawPath);
+        }
+        // Reject explicit traversal segments
+        for (String segment : decoded.split("/")) {
+            if (segment.equals("..")) {
+                throw new SecurityException("Unauthorized access attempt: " + rawPath);
+            }
+        }
+        return decoded;
     }
 
     private String determineContentType(String path) {

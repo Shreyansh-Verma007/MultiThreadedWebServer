@@ -8,6 +8,8 @@ import com.Shreyansh.webserver.middleware.RateLimiter;
 import com.Shreyansh.webserver.routing.Router;
 
 public class Main {
+    private Main() {}
+
     public static void main(String[] args) {
         Router router = new Router();
         FilterChain filterChain = new FilterChain();
@@ -16,6 +18,7 @@ public class Main {
         StaticFileHandler fileHandler = new StaticFileHandler(cache);
 
         Server server = new Server(8080, 100, router, filterChain, fileHandler);
+        Runtime.getRuntime().addShutdownHook(new Thread(server::stop, "server-shutdown"));
         server.scanAndStart("com.Shreyansh.webserver");
     }
 }

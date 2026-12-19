@@ -1,0 +1,121 @@
+package com.Shreyansh.webserver;
+
+import com.Shreyansh.webserver.annotations.GetMapping;
+import com.Shreyansh.webserver.annotations.RestController;
+import com.Shreyansh.webserver.cache.LRUCache;
+import com.Shreyansh.webserver.http.HttpMethod;
+import com.Shreyansh.webserver.http.HttpParser;
+import com.Shreyansh.webserver.http.HttpRequest;
+import com.Shreyansh.webserver.http.HttpResponse;
+import com.Shreyansh.webserver.http.HttpStatus;
+import com.Shreyansh.webserver.middleware.RateLimiter;
+import com.Shreyansh.webserver.routing.Router;
+import org.junit.jupiter.api.Test;
+
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.Collections;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+public class CoreComponentsTest {
+
+    @Test
+    public void testCaseInsensitiveContentLengthHeader() throws Exception {
+        String raw = "POST /items HTTP/1.1\r\nHost: localhost\r\ncontent-length: 5\r\n\r\nhello";
+        HttpRequest req = HttpParser.parseRequest(
+                new ByteArrayInputStream(raw.getBytes(StandardCharsets.ISO_8859_1)), "127.0.0.1");
+        assertNotNull(req);
+        assertEquals("HTTP/1.1", req.getVersion());
+        assertEquals("hello", req.getBody());
+        assertEquals("5", req.getHeaders().get("Content-Length"));
+    }
+
+    @Test
+    public void testRejectsDuplicateContentLength() {
+        String raw = "POST /items HTTP/1.1\r\nContent-Length: 5\r\ncontent-length: 5\r\n\r\nhello";
+        HttpParser.HttpParseException ex = assertThrows(HttpParser.HttpParseException.class, () ->
+                HttpParser.parseRequest(new ByteArrayInputStream(raw.getBytes(StandardCharsets.ISO_8859_1)), "127.0.0.1"));
+        assertEquals(HttpStatus.BAD_REQUEST, ex.getStatus());
+    }
+
+    @Test
+    public void testRejectsBareCarriageReturn() {
+        String raw = "GET /test HTTP/1.1\rX-Bad: 1\r\n\r\n";
+        HttpParser.HttpParseException ex = assertThrows(HttpParser.HttpParseException.class, () ->
+                HttpParser.parseRequest(new ByteArrayInputStream(raw.getBytes(StandardCharsets.ISO_8859_1)), "127.0.0.1"));
+        assertEquals(HttpStatus.BAD_REQUEST, ex.getStatus());
+    }
+
+    @Test
+    public void testRejectsTruncatedBody() {
+        String raw = "POST /items HTTP/1.1\r\nContent-Length: 10\r\n\r\nshort";
+        HttpParser.HttpParseException ex = assertThrows(HttpParser.HttpParseException.class, () ->
+                HttpParser.parseRequest(new ByteArrayInputStream(raw.getBytes(StandardCharsets.ISO_8859_1)), "127.0.0.1"));
+        assertEquals(HttpStatus.BAD_REQUEST, ex.getStatus());
+    }
+
+    @Test
+    public void testResponseRejectsHeaderCrlfInjection() {
+        HttpResponse response = new HttpResponse();
+        assertThrows(IllegalArgumentException.class, () ->
+                response.addHeaders("X-Test", "ok\r\nSet-Cookie: evil=1"));
+        assertThrows(IllegalArgumentException.class, () ->
+                response.addHeaders("X-Bad\nName", "value"));
+
+        response.setBody((String) null);
+        assertEquals("0", response.getHeaders().get("Content-Length"));
+        response.setBody((byte[]) null, "application/octet-stream");
+        assertEquals("0", response.getHeaders().get("Content-Length"));
+    }
+
+    @Test
+    public void testLruCacheEnforcesByteBudgetAndPositiveBounds() {
+        assertThrows(IllegalArgumentException.class, () -> new LRUCache(0));
+        assertThrows(IllegalArgumentException.class, () -> new LRUCache(10, 0));
+
+        LRUCache cache = new LRUCache(10, 6);
+        cache.put("/a", new byte[4], "text/plain");
+        cache.put("/b", new byte[4], "text/plain"); // Evicts /a because 4 + 4 > 6
+        assertNull(cache.get("/a"));
+        assertNotNull(cache.get("/b"));
+        assertEquals(4L, cache.getCurrentBytes());
+
+        // Oversized entry is skipped without evicting existing entries
+        cache.put("/huge", new byte[10], "text/plain");
+        assertNotNull(cache.get("/b"));
+        assertNull(cache.get("/huge"));
+    }
+
+    @Test
+    public void testRateLimiterCapsTrackedIps() {
+        RateLimiter limiter = new RateLimiter(10, 1000, 2, 60_000);
+        HttpRequest req1 = new HttpRequest(HttpMethod.GET, "/", "HTTP/1.1", Collections.emptyMap(), "", "1.1.1.1");
+        HttpRequest req2 = new HttpRequest(HttpMethod.GET, "/", "HTTP/1.1", Collections.emptyMap(), "", "2.2.2.2");
+        HttpRequest req3 = new HttpRequest(HttpMethod.GET, "/", "HTTP/1.1", Collections.emptyMap(), "", "3.3.3.3");
+
+        assertTrue(limiter.filter(req1, new HttpResponse()));
+        assertTrue(limiter.filter(req2, new HttpResponse()));
+        HttpResponse thirdResp = new HttpResponse();
+        assertFalse(limiter.filter(req3, thirdResp));
+        assertEquals(HttpStatus.TOO_MANY_REQUESTS, thirdResp.getStatus());
+    }
+
+    @Test
+    public void testRouterRejectsDuplicateAndInvalidControllerMethods() {
+        Router router = new Router();
+        router.addRoute(HttpMethod.GET, "/ping", req -> new HttpResponse());
+        assertThrows(IllegalArgumentException.class, () ->
+                router.addRoute(HttpMethod.GET, "/ping", req -> new HttpResponse()));
+        assertThrows(IllegalArgumentException.class, () ->
+                router.registerController(new InvalidController()));
+    }
+
+    @RestController
+    public static class InvalidController {
+        @GetMapping("/broken")
+        public String wrongSignature() {
+            return "nope";
+        }
+    }
+}

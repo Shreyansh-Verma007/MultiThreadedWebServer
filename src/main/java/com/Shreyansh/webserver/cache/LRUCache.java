@@ -4,13 +4,29 @@ import java.util.HashMap;
 import java.util.Map;
 
 public class LRUCache {
+
+    private static final long DEFAULT_MAX_BYTES = 64L * 1024 * 1024; // 64 MB
     private final int capacity;
+    private final long maxBytes;
+    private long currentBytes;
     private final Node head;
     private final Node tail;
     private final Map<String, Node> map;
 
     public LRUCache(int capacity) {
+        this(capacity, DEFAULT_MAX_BYTES);
+    }
+
+    public LRUCache(int capacity, long maxBytes) {
+        if (capacity <= 0) {
+            throw new IllegalArgumentException("Cache capacity must be positive: " + capacity);
+        }
+        if (maxBytes <= 0) {
+            throw new IllegalArgumentException("Cache maxBytes must be positive: " + maxBytes);
+        }
         this.capacity = capacity;
+        this.maxBytes = maxBytes;
+        this.currentBytes = 0;
         this.map = new HashMap<>(capacity);
         head = new Node("", null, "");
         tail = new Node("", null, "");
@@ -44,6 +60,9 @@ public class LRUCache {
 
     private void insertToFront(Node node) {
         map.put(node.key, node);
+        if (node.value != null) {
+            currentBytes += node.value.length;
+        }
         head.next.prev = node;
         node.next = head.next;
         head.next = node;
@@ -52,13 +71,16 @@ public class LRUCache {
 
     private void remove(Node node) {
         map.remove(node.key);
+        if (node.value != null) {
+            currentBytes -= node.value.length;
+        }
         node.prev.next = node.next;
         node.next.prev = node.prev;
     }
 
     public synchronized CachedFile get(String key) {
-        if (map.containsKey(key)) {
-            Node node = map.get(key);
+        Node node = map.get(key);
+        if (node != null) {
             CachedFile result = new CachedFile(node.value, node.contentType);
             remove(node);
             insertToFront(node);
@@ -68,10 +90,17 @@ public class LRUCache {
     }
 
     public synchronized void put(String key, byte[] value, String contentType) {
+        if (value == null) {
+            return;
+        }
         if (map.containsKey(key)) {
             remove(map.get(key));
         }
-        if (map.size() == capacity) {
+        // Skip entries larger than the entire cache budget to avoid thrashing
+        if (value.length > maxBytes) {
+            return;
+        }
+        while (!map.isEmpty() && (map.size() >= capacity || currentBytes + value.length > maxBytes)) {
             remove(tail.prev);
         }
         Node node = new Node(key, value, contentType);
@@ -79,8 +108,13 @@ public class LRUCache {
     }
 
     public synchronized void remove(String key) {
-        if (map.containsKey(key)) {
-            remove(map.get(key));
+        Node node = map.get(key);
+        if (node != null) {
+            remove(node);
         }
+    }
+
+    public synchronized long getCurrentBytes() {
+        return currentBytes;
     }
 }

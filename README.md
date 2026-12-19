@@ -1,145 +1,108 @@
-# 🚀 High-Performance Java Web Server Framework
-<p align="center">
-  <em>First Release - v1.0.0</em>
-</p>
-<p align="center">
-  <img src="https://github.com/Shreyansh-Verma007/MultithreadedWebServer/actions/workflows/build.yml/badge.svg" alt="Java CI with Gradle" />
-</p>
+# MultithreadedWebServer
 
-A high-performance, multithreaded web server built entirely from scratch in pure Java. Designed to peel back the abstraction layers of enterprise tools like Spring Boot, this project implements bare-metal networking, advanced algorithmic routing, and robust concurrency control.
+[![Java CI with Gradle](https://github.com/Shreyansh-Verma007/MultithreadedWebServer/actions/workflows/build.yml/badge.svg)](https://github.com/Shreyansh-Verma007/MultithreadedWebServer/actions/workflows/build.yml)
 
-## 🎯 Problem Statement & Solution Importance
+A multithreaded HTTP/1.1 web server framework built from scratch in pure Java 21 with zero runtime dependencies. It implements raw TCP socket handling, bounded thread-pool concurrency, Trie-based routing, annotation-driven controller discovery, middleware filtering, and a byte-bounded static file cache.
 
-### The Abstraction Barrier
-- 📊 **Hidden Mechanics:** Modern enterprise frameworks hide the heavy lifting of network sockets, HTTP parsing, and thread life cycles, leaving many developers unfamiliar with the underlying architecture of the web.
-- 💰 **Resource Inefficiency:** Generic "Thread-per-request" models can exhaust JVM memory entirely during traffic spikes, leading to `OutOfMemoryError` crashes.
-- 🌐 **Static Routing Limits:** Standard O(1) `HashMap` routing works for static paths but fails gracefully when handling dynamic API segment variables.
+## Key Features
 
-### Our Unique Solution
-This custom web server framework addresses these critical gaps through:
+- **Bounded Concurrency:** `ServerSocket` listener backed by a bounded `ThreadPoolExecutor` and fixed `ArrayBlockingQueue` (returns `503 Service Unavailable` on saturation), `SO_TIMEOUT` Slowloris protection, and a graceful JVM shutdown hook.
+- **HTTP/1.1 Parser & Response Builder:** Buffered stream parsing with header/body size bounds, `Content-Length` framing, `HEAD` support, and CRLF-safe `HttpResponse` serialization.
+- **Trie-Based Routing & IoC:** Segment Trie separated by `HttpMethod` (returns `405 Method Not Allowed` with `Allow` headers on mismatch) populated at startup via `RouteScanner` (`@RestController`, `@GetMapping`, `@PostMapping`).
+- **Middleware Pipeline:** Chain-of-responsibility `FilterChain` with a per-IP fixed-window `RateLimiter` (`X-RateLimit-*` and `Retry-After` headers, bounded IP bucket tracking).
+- **Static File Serving & LRU Cache:** Dual-mode disk/JAR resource loader with URL decoding, path-traversal protection (`403 Forbidden`), and a thread-safe `LRUCache` bounded by entry count and byte budget.
 
-#### 🛡️ Thread Pool Concurrency
-- **Memory Protection:** Utilizes a strict `ExecutorService` fixed thread pool boundary to prevent unbounded memory usage.
-- **Non-Blocking Architecture:** Built to safely queue requests during heavy traffic loads, prioritizing system stability over unbounded processing.
+## Architecture
 
-#### 🤖 Algorithmic Routing
-- **Trie-Based Resolution:** Replaces standard `HashMap`s with a custom Trie Node structure, achieving highly efficient O(K) path lookups and separating HTTP Methods (GET/POST) natively.
-- **Lambda-Wrapped Reflection:** Safely executes controller methods using Java Reflection wrapped in Lambda functions to abstract messy invocation code from core routing logic.
+```mermaid
+flowchart LR
+    Client["TCP Client"] --> Server["Server (ServerSocket + bounded ThreadPoolExecutor)"]
+    Server -->|"503 if queue full"| Client
+    Server --> Worker["RequestProcessor"]
+    Worker --> Parser["HttpParser (BufferedInputStream)"]
+    Parser --> FilterChain["FilterChain (RateLimiter)"]
+    FilterChain -->|"429 + Retry-After"| Worker
+    FilterChain --> Router["Router (Segment Trie)"]
+    Router -->|"200 / 405 + Allow"| Controller["@RestController Handler"]
+    Router -->|"404 on GET/HEAD"| Static["StaticFileHandler (Disk / JAR)"]
+    Static --> Cache["LRUCache (count + byte budget)"]
+    Controller --> Worker
+    Static --> Worker
+    Worker --> Response["HttpResponse (CRLF-safe)"]
+    Response --> Client
+```
 
-#### 🌐 Architectural Excellence
-- **From-Scratch Protocol Parsing:** Directly handles raw HTTP specification rules, reading HTTP headers and safely parsing HTTP JSON bodies while avoiding TCP Fragmentation deadlocks.
-- **IoC & Metaprogramming:** Custom annotations (`@RestController`, `@GetMapping`, `@PostMapping`) use a dynamic `RouteScanner` to auto-register endpoints via Inversion of Control.
-
-## ✨ Features
-
-### 🎯 Core Engine
-- 🧵 **Multithreaded Request Processing:** Concurrent handling of client TCP sockets via Java's `ExecutorService`.
-- 🧩 **Object-Oriented HTTP Model:** Transforms raw byte streams into clean, fully-typed `HttpRequest` and `HttpResponse` structured models.
-- 📍 **Auto-Discovery & File Serving:** Automatically scans `controllers` packages to map methods annotated with `@GetMapping` and `@PostMapping` into API endpoints, while concurrently serving static files from the `resources` directory.
-- 🚦 **Per-IP Rate Limiting:** Custom Fixed-Window algorithm to throttle excessive traffic per client IP without bottlenecking the main thread.
-- 🛡️ **Middleware Pipeline:** Intercepts requests using the Filter Chain pattern for security checks.
-- 💾 **In-Memory LRU Cache & Static Loader:** Thread-safe, synchronized Least Recently Used cache mapped to a custom Dual-Mode file loader. Serves pre-packaged resources directly from the JAR classpath in O(1) time without disk-IO bottlenecks.
-
-### 📊 Stress Test Performance
-- **The 50k Chaos Test:** Successfully handled a simulated load of 50,000 concurrent GET and POST requests across 100 threads.
-- **Throughput:** Maintained a stable throughput of ~5,800 Requests Per Second (RPS) on a local machine.
-- **DDoS Resilience:** The custom middleware pipeline successfully identified and blocked 34,000+ rate-limit-exceeding requests in milliseconds with zero server crashes.
-- **OS-Level Bottlenecking:** The Java engine proved so efficient that the primary bottleneck became OS-level Ephemeral Port Exhaustion, successfully outpacing the Windows TCP stack.
-
-## 🧱 Tech Stack
-
-### Language & Core APIs
-- ☕ **Java 21+** - Pure Core Java implementation with strictly no external dependencies.
-- 📘 **Java Socket I/O** - Under-the-hood raw TCP network streams and Buffer handling.
-- 🧬 **Java Reflection API** - Runtime class inspection and annotation scanning.
-- 🚦 **Java Concurrency Utilities** - `java.util.concurrent` package (Executors, HashMaps, Locks).
-
-### Build & Tooling
-- 🐘 **Gradle** - Automation, dependency management, and JAR packaging.
-
-## 🚀 Getting Started
+## Getting Started
 
 ### Prerequisites
-- Java JDK 21 or higher (check with `java -version`)
-- Gradle (check with `gradle -v`)
 
-### Option 1: Run the Pre-built JAR (Quickest)
-1. Download the latest `server-jar` artifact from the [GitHub Actions](#) tab.
-2. Unzip the artifact and open your terminal in that directory.
-3. Boot the server using:
-   ```bash
-   java -jar MultithreadedWebServer-1.0-SNAPSHOT.jar 
-   ```
+- Java JDK 21 or higher (`java -version`)
 
-**Test the Framework**: The server is pre-configured with both Static File handling and Dynamic Annotation-based Routing. Open your browser to test:
+### Build, Test, and Run
 
-- ⚙️ **Dynamic API (@GetMapping):** [http://localhost:8080/api/status](http://localhost:8080/api/status) (Returns dynamically generated JSON via Reflection)
-- 💻 **Static LRU Cache:** [http://localhost:8080/tech.jpg](http://localhost:8080/tech.jpg) (Served instantly from memory)
+```bash
+git clone https://github.com/Shreyansh-Verma007/MultithreadedWebServer.git
+cd MultithreadedWebServer
 
-### Option 2: Build from Source
-1. **Clone the repository**
-   ```bash
-   git clone https://github.com/Shreyansh-Verma007/MultithreadedWebServer.git
-   cd MultithreadedWebServer
-   ```
+# Compile, run unit & integration tests, and package the JAR
+./gradlew build
 
-2. **Build the framework**
-   ```bash
-   ./gradlew build
-   ```
+# Start the server on port 8080
+java -jar build/libs/MultithreadedWebServer-1.0.0.jar
+```
 
-3. **Start the Development Server**
-   ```bash
-   java -jar build/libs/MultithreadedWebServer-1.0.0.jar 
-   ```
-   *Open [http://localhost:8080](http://localhost:8080) 🎉*
+On Windows PowerShell, use `.\gradlew.bat build`.
 
-## 📂 Project Structure
+### Smoke Test Endpoints
+
+Once running on `http://localhost:8080`, test via `curl` or [`requests/demo.http`](requests/demo.http):
+
+- `GET /api/status` — JSON status from `DemoController` (`@GetMapping`)
+- `GET /index.html` — Static HTML served via `StaticFileHandler` and `LRUCache`
+- `HEAD /index.html` — Response headers without body
+- `GET /tech.jpg` — Cached binary static asset
+
+## Project Structure
 
 ```plaintext
 MultithreadedWebServer/
+├── .github/workflows/
+│   ├── build.yml                        # CI build, test, Javadoc check, and JAR artifact upload
+│   └── docs.yml                         # Publish Javadoc to GitHub Pages
+├── requests/
+│   └── demo.http                        # HTTP smoke-test requests
 ├── src/main/java/com/Shreyansh/webserver/
-│   ├── Main.java                        # Server entry point & listener
-│   ├── annotations/                     # Metaprogramming framework
-│   │   ├── GetMapping.java              
-│   │   ├── PostMapping.java             
-│   │   └── RestController.java          
-│   ├── cache/                           # Memory & File Management
-│   │   ├── LRUCache.java                # Thread-safe node pointers
-│   │   └── StaticFileHandler.java       # Dual-Mode JAR/Disk file loader
-│   ├── controllers/                     # Application Endpoints
-│   │   └── DemoController.java          # Sample API & Views
-│   ├── core/                            # Concurrency Engine
-│   │   ├── RequestProcessor.java        # Runnable client task
-│   │   ├── RouteScanner.java            # Reflection auto-registration
-│   │   └── Server.java                  # Thread Pool setup
-│   ├── http/                            # Protocol Data Models
-│   │   ├── HttpMethod.java              
-│   │   ├── HttpParser.java              # Raw bytes & Headers -> HttpRequest
-│   │   ├── HttpRequest.java             
-│   │   ├── HttpResponse.java            
-│   │   └── HttpStatus.java              
-│   ├── middleware/                      # Chain of Responsibility
-│   │   ├── Filter.java                  
-│   │   ├── FilterChain.java             
-│   │   └── RateLimiter.java             # Per-IP Limiter
-│   └── routing/                         # Algorithmic Engine
-│       ├── RouteHandler.java            
-│       ├── Router.java                  
-│       └── TrieNode.java                # O(K) path resolution tree
-├── src/main/resources/                  # Static Files (index.html, images)
-├── build.gradle                         # Build configuration
-└── .gitignore                           # Ignored framework elements
+│   ├── Main.java                        # Entry point and shutdown hook
+│   ├── annotations/                     # @RestController, @GetMapping, @PostMapping
+│   ├── cache/                           # LRUCache, StaticFileHandler
+│   ├── controllers/                     # DemoController (/api/status)
+│   ├── core/                            # Server, RequestProcessor, RouteScanner
+│   ├── http/                            # HttpParser, HttpRequest, HttpResponse, HttpMethod, HttpStatus
+│   ├── middleware/                      # Filter, FilterChain, RateLimiter
+│   └── routing/                         # Router, TrieNode, RouteHandler
+├── src/main/resources/                  # Static assets (index.html, images)
+├── src/test/java/com/Shreyansh/webserver/
+│   ├── CoreComponentsTest.java          # Unit tests (parser, response, cache, limiter, router)
+│   └── ServerIntegrationTest.java       # End-to-end TCP/HTTP integration tests
+├── .gitattributes
+├── .gitignore
+├── build.gradle
+├── gradle.properties
+├── gradlew / gradlew.bat
+├── LICENSE
+└── settings.gradle
 ```
 
-## 🚧 Roadmap & Upcoming Features
-- 🤖 **NIO Upgrades:** Migrating blocking Sockets to asynchronous `SocketChannel` and `Selector`.
-- 📊 **HTTP/2 Support:** Extending the parsing engine for modern frame-based HTTP traffic protocols.
+## Documentation
 
-## 📜 License
-Copyright (c) 2026 The MultithreadedWebServer Contributors.
+Generate HTML Javadoc locally into `build/docs/javadoc/index.html`:
 
-## 📚 Resources
-- [MDN HTTP Messages Documentation](https://developer.mozilla.org/en-US/docs/Web/HTTP/Messages)
-- [Java Concurrency Models](https://docs.oracle.com/javase/tutorial/essential/concurrency/)
-- [Trie Data Structures](https://en.wikipedia.org/wiki/Trie)
+```bash
+./gradlew javadoc
+```
+
+On pushes to `main` / `master`, [`.github/workflows/docs.yml`](.github/workflows/docs.yml) builds and deploys Javadoc to GitHub Pages (requires **Settings → Pages → Source: GitHub Actions**).
+
+## License
+
+Licensed under the [MIT License](LICENSE).

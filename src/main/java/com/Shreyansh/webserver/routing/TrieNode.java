@@ -13,6 +13,7 @@ public class TrieNode {
     public Map<String, TrieNode> getChildren() {
         return children;
     }
+
     public Map<HttpMethod, RouteHandler> getHandlers() {
         return handlers;
     }

@@ -8,9 +8,14 @@ import com.Shreyansh.webserver.http.HttpRequest;
 import com.Shreyansh.webserver.http.HttpResponse;
 import com.Shreyansh.webserver.http.HttpStatus;
 
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.util.logging.Level;
+import java.util.logging.Logger;
+import java.util.stream.Collectors;
 
 public class Router {
+    private static final Logger LOGGER = Logger.getLogger(Router.class.getName());
     private final TrieNode root;
 
     public Router() {
@@ -25,10 +30,10 @@ public class Router {
             if (segment.isEmpty()) {
                 continue;
             }
-            if (!currentNode.getChildren().containsKey(segment)) {
-                currentNode.getChildren().put(segment, new TrieNode());
-            }
-            currentNode = currentNode.getChildren().get(segment);
+            currentNode = currentNode.getChildren().computeIfAbsent(segment, k -> new TrieNode());
+        }
+        if (currentNode.getHandlers().containsKey(httpMethod)) {
+            throw new IllegalArgumentException("Duplicate route registered: " + httpMethod + " " + path);
         }
         currentNode.getHandlers().put(httpMethod, routeHandler);
     }
@@ -37,7 +42,7 @@ public class Router {
         String path = request.getPath();
         HttpMethod httpMethod = request.getMethod();
 
-        // Strip query string before routing — "/api/search?q=hello" → "/api/search"
+        // Strip query string before routing — "/api/search?q=hello" -> "/api/search"
         int queryIndex = path.indexOf('?');
         if (queryIndex != -1) {
             path = path.substring(0, queryIndex);
@@ -50,21 +55,32 @@ public class Router {
             if (segment.isEmpty()) {
                 continue;
             }
-            if (!currentNode.getChildren().containsKey(segment)) {
+            TrieNode next = currentNode.getChildren().get(segment);
+            if (next == null) {
                 HttpResponse httpResponse = new HttpResponse();
                 httpResponse.setStatus(HttpStatus.NOT_FOUND);
                 return httpResponse;
             }
-            currentNode = currentNode.getChildren().get(segment);
+            currentNode = next;
         }
 
-        if (currentNode.getHandlers().containsKey(httpMethod)) {
-            RouteHandler routeHandler = currentNode.getHandlers().get(httpMethod);
+        RouteHandler routeHandler = currentNode.getHandlers().get(httpMethod);
+        if (routeHandler == null && httpMethod == HttpMethod.HEAD) {
+            // RFC 9110 §9.3.2: HEAD is identical to GET without a response body
+            routeHandler = currentNode.getHandlers().get(HttpMethod.GET);
+        }
+        if (routeHandler != null) {
             return routeHandler.handle(request);
         } else if (!currentNode.getHandlers().isEmpty()) {
-            // Path exists but method doesn't match — 405 Method Not Allowed (HTTP-spec compliant)
+            // Path exists but method doesn't match — 405 Method Not Allowed with Allow header (RFC 9110)
+            String allowed = currentNode.getHandlers().keySet().stream()
+                    .map(Enum::name)
+                    .sorted()
+                    .collect(Collectors.joining(", "));
             HttpResponse httpResponse = new HttpResponse();
             httpResponse.setStatus(HttpStatus.METHOD_NOT_ALLOWED);
+            httpResponse.addHeaders("Allow", allowed);
+            httpResponse.addHeaders("Content-Type", "application/json");
             httpResponse.setBody("{\"error\": \"Method Not Allowed\"}");
             return httpResponse;
         } else {
@@ -74,45 +90,55 @@ public class Router {
         }
     }
 
+    /**
+     * Scans a {@link RestController} instance for {@link GetMapping} and {@link PostMapping}
+     * methods, validates their signatures, and registers them as routes.
+     *
+     * @param controller controller object to register
+     * @throws IllegalArgumentException if a mapped method has an invalid signature or duplicates an existing route
+     */
     public void registerController(Object controller) {
         Class<?> controllerClass = controller.getClass();
         if (!controllerClass.isAnnotationPresent(RestController.class)) { return; }
 
         for (Method method : controllerClass.getDeclaredMethods()) {
             if (method.isAnnotationPresent(GetMapping.class)) {
-                GetMapping annotation = method.getAnnotation(GetMapping.class);
-                String path = annotation.value();
-                RouteHandler handler = request -> {
-                    try {
-                        return (HttpResponse) method.invoke(controller, request);
-                    }
-                    catch (Exception e) {
-                        System.err.println("Error executing GET method: " + e.getMessage());
-                        HttpResponse errorResponse = new HttpResponse();
-                        errorResponse.setStatus(HttpStatus.INTERNAL_ERROR);
-                        return errorResponse;
-                    }
-                };
-                this.addRoute(HttpMethod.GET, path, handler);
-                System.out.println("Mapped GET: " + path +  " onto " + controllerClass.getSimpleName() + "." + method.getName());
+                registerMethod(controller, controllerClass, method, HttpMethod.GET, method.getAnnotation(GetMapping.class).value());
             }
-            if (method.isAnnotationPresent( PostMapping.class)) {
-                PostMapping annotation = method.getAnnotation(PostMapping.class);
-                String path = annotation.value();
-                RouteHandler handler = request -> {
-                    try {
-                        return (HttpResponse) method.invoke(controller, request);
-                    }
-                    catch (Exception e) {
-                        System.err.println("Error executing POST method: " + e.getMessage());
-                        HttpResponse errorResponse = new HttpResponse();
-                        errorResponse.setStatus(HttpStatus.INTERNAL_ERROR);
-                        return errorResponse;
-                    }
-                };
-                this.addRoute(HttpMethod.POST, path, handler);
-                System.out.println("Mapped POST: " + path +  " onto " + controllerClass.getSimpleName() + "." + method.getName());
+            if (method.isAnnotationPresent(PostMapping.class)) {
+                registerMethod(controller, controllerClass, method, HttpMethod.POST, method.getAnnotation(PostMapping.class).value());
             }
         }
+    }
+
+    private void registerMethod(Object controller, Class<?> controllerClass, Method method, HttpMethod httpMethod, String path) {
+        if (method.getReturnType() != HttpResponse.class
+                || method.getParameterCount() != 1
+                || method.getParameterTypes()[0] != HttpRequest.class) {
+            throw new IllegalArgumentException("Controller method " + controllerClass.getSimpleName() + "." + method.getName()
+                    + " must have signature HttpResponse method(HttpRequest)");
+        }
+        RouteHandler handler = request -> {
+            try {
+                return (HttpResponse) method.invoke(controller, request);
+            } catch (InvocationTargetException e) {
+                Throwable cause = e.getCause() != null ? e.getCause() : e;
+                LOGGER.log(Level.WARNING, "Error executing " + httpMethod + " " + path, cause);
+                HttpResponse errorResponse = new HttpResponse();
+                errorResponse.setStatus(HttpStatus.INTERNAL_ERROR);
+                errorResponse.addHeaders("Content-Type", "application/json");
+                errorResponse.setBody("{\"error\": \"Internal Server Error\"}");
+                return errorResponse;
+            } catch (Exception e) {
+                LOGGER.log(Level.WARNING, "Error invoking " + httpMethod + " " + path, e);
+                HttpResponse errorResponse = new HttpResponse();
+                errorResponse.setStatus(HttpStatus.INTERNAL_ERROR);
+                errorResponse.addHeaders("Content-Type", "application/json");
+                errorResponse.setBody("{\"error\": \"Internal Server Error\"}");
+                return errorResponse;
+            }
+        };
+        this.addRoute(httpMethod, path, handler);
+        LOGGER.info("Mapped " + httpMethod + ": " + path + " onto " + controllerClass.getSimpleName() + "." + method.getName());
     }
 }

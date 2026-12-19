@@ -6,8 +6,10 @@ import com.Shreyansh.webserver.http.HttpResponse;
 import java.util.ArrayList;
 import java.util.List;
 
-public class FilterChain {
+public class FilterChain { //Runs registered filters
     private final List<Filter> filters = new ArrayList<>();
+
+    public FilterChain() {}
 
     public void addFilter(Filter filter) {
         filters.add(filter);

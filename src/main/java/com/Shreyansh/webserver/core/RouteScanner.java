@@ -4,15 +4,18 @@ import com.Shreyansh.webserver.annotations.RestController;
 import com.Shreyansh.webserver.routing.Router;
 
 import java.io.File;
+import java.net.JarURLConnection;
 import java.net.URL;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
-import java.net.JarURLConnection;
 import java.util.Enumeration;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 public class RouteScanner {
+    private static final Logger LOGGER = Logger.getLogger(RouteScanner.class.getName());
     private final Router router;
 
     public RouteScanner(Router router) {
@@ -25,12 +28,13 @@ public class RouteScanner {
             ClassLoader loader = Thread.currentThread().getContextClassLoader();
             URL url = loader.getResource(path);
             if (url == null) {
-                System.out.println("Can't find resource " + path);
+                LOGGER.warning("Can't find resource " + path);
                 return;
             }
-            
+
             if ("jar".equals(url.getProtocol())) {
                 JarURLConnection connection = (JarURLConnection) url.openConnection();
+                connection.setUseCaches(false);
                 try (JarFile jarFile = connection.getJarFile()) {
                     Enumeration<JarEntry> entries = jarFile.entries();
                     while (entries.hasMoreElements()) {
@@ -38,7 +42,7 @@ public class RouteScanner {
                         String entryName = entry.getName();
                         if (entryName.startsWith(path) && entryName.endsWith(".class")) {
                             String className = entryName.substring(0, entryName.length() - 6).replace('/', '.');
-                            processClass(className);
+                            processClass(className, loader);
                         }
                     }
                 }
@@ -47,37 +51,37 @@ public class RouteScanner {
                 File directory = new File(directoryPath);
 
                 if (directory.exists()) {
-                    scanDirectory(directory, basePackage);
+                    scanDirectory(directory, basePackage, loader);
                 }
             }
         } catch (Exception e) {
-            System.err.println("Scan failed: " + e.getMessage());
+            LOGGER.log(Level.WARNING, "Scan failed", e);
         }
     }
 
-    private void scanDirectory(File directory, String basePackage) {
+    private void scanDirectory(File directory, String basePackage, ClassLoader loader) {
         File[] files = directory.listFiles();
         if (files == null) { return; }
         for (File file : files) {
             if (file.isDirectory()) {
-                scanDirectory(file, basePackage + "." + file.getName());
-            }
-            else if (file.getName().endsWith(".class")) {
+                scanDirectory(file, basePackage + "." + file.getName(), loader);
+            } else if (file.getName().endsWith(".class")) {
                 String className = basePackage + "." + file.getName().substring(0, file.getName().length() - 6);
-                processClass(className);
+                processClass(className, loader);
             }
         }
     }
-    private void processClass(String className) {
+
+    private void processClass(String className, ClassLoader loader) {
         try {
-            Class<?> clas = Class.forName(className);
+            // Avoid running static initializers for unrelated classes during scanning
+            Class<?> clas = Class.forName(className, false, loader);
             if (clas.isAnnotationPresent(RestController.class)) {
                 Object controller = clas.getDeclaredConstructor().newInstance();
                 router.registerController(controller);
             }
-        }
-        catch (Exception e) {
-            System.err.println("Skipping class " + e.getMessage());
+        } catch (Exception e) {
+            LOGGER.log(Level.WARNING, "Skipping class " + className, e);
         }
     }
 }

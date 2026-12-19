@@ -1,0 +1,23 @@
+@host = http://localhost:8080
+
+### Dynamic API status (scanned via @RestController + @GetMapping)
+GET {{host}}/api/status
+Accept: application/json
+
+### Static index page (served from disk/JAR and cached in LRUCache)
+GET {{host}}/index.html
+
+### HEAD static asset (headers only, no body)
+HEAD {{host}}/index.html
+
+### Static image served from LRU cache
+GET {{host}}/tech.jpg
+
+### Method Not Allowed check (expects 405 + Allow: GET)
+POST {{host}}/api/status
+Content-Type: application/json
+
+{}
+
+### Not Found check (expects 404)
+GET {{host}}/does-not-exist
