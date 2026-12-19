@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
 
     permissions:
-      contents: read
+      contents: write
 
     steps:
     - uses: actions/checkout@v4
@@ -35,3 +35,13 @@ jobs:
       with:
         name: server-jar
         path: build/libs/*.jar
+
+    - name: Publish JAR to GitHub Release
+      if: github.event_name == 'push'
+      uses: softprops/action-gh-release@v2
+      with:
+        tag_name: latest
+        name: Latest Build
+        body: "Automated build from `${{ github.ref_name }}` (`${{ github.sha }}`). Run with `java -jar MultithreadedWebServer-1.0.0.jar` (requires Java 21+)."
+        files: build/libs/*.jar
+        make_latest: true
