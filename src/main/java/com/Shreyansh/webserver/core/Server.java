@@ -4,6 +4,7 @@ import com.Shreyansh.webserver.cache.StaticFileHandler;
 import com.Shreyansh.webserver.http.HttpResponse;
 import com.Shreyansh.webserver.http.HttpStatus;
 import com.Shreyansh.webserver.middleware.FilterChain;
+import com.Shreyansh.webserver.middleware.RateLimiter;
 import com.Shreyansh.webserver.routing.Router;
 
 import java.io.IOException;
@@ -160,10 +161,18 @@ public class Server {
             long misses = cache.getMisses();
             double hitRate = (hits + misses) == 0 ? 0.0 : (hits * 100.0) / (hits + misses);
 
+            RateLimiter rateLimiter = filterChain.findFilter(RateLimiter.class);
+            String rateLimitStats = rateLimiter == null
+                    ? ""
+                    : String.format(" | RateLimit[ips=%d, allowed=%d, rejected429=%d]",
+                    rateLimiter.getTrackedIpCount(),
+                    rateLimiter.getAllowedCount(),
+                    rateLimiter.getRejectedCount());
+
             LOGGER.info(String.format(
                     "[METRICS] Pool[active=%d/%d, queue=%d, completed=%d, rejected503=%d] | "
                             + "Req[total=%d, active=%d, rps=%.1f, avgMs=%.2f, maxMs=%.2f, 2xx=%d, 4xx=%d, 5xx=%d] | "
-                            + "Cache[entries=%d, bytes=%d, hitRate=%.1f%%] | JVM[heap=%d/%dMB, threads=%d]",
+                            + "Cache[entries=%d, bytes=%d, hitRate=%.1f%%]%s | JVM[heap=%d/%dMB, threads=%d]",
                     executor.getActiveCount(),
                     executor.getPoolSize(),
                     executor.getQueue().size(),
@@ -180,6 +189,7 @@ public class Server {
                     cache.getSize(),
                     cache.getCurrentBytes(),
                     hitRate,
+                    rateLimitStats,
                     heapUsedMb,
                     heapMaxMb,
                     liveThreads

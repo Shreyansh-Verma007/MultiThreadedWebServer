@@ -112,6 +112,10 @@ public class LRUCache {
     }
 
     public synchronized void put(String key, byte[] value, String contentType) {
+        put(key, value, contentType, computeEtag(value));
+    }
+
+    public synchronized void put(String key, byte[] value, String contentType, String etag) {
         if (value == null) {
             return;
         }
@@ -125,7 +129,7 @@ public class LRUCache {
         while (!map.isEmpty() && (map.size() >= capacity || currentBytes + value.length > maxBytes)) {
             remove(tail.prev);
         }
-        Node node = new Node(key, value, contentType, computeEtag(value));
+        Node node = new Node(key, value, contentType, etag);
         insertToFront(node);
     }
 

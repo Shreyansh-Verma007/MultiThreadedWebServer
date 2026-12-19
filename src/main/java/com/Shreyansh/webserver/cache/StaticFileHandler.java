@@ -85,9 +85,10 @@ public class StaticFileHandler {
         }
 
         String contentType = determineContentType(cleanPath);
-        cache.put(cleanPath, fileBytes, contentType);
+        LRUCache.CachedFile cached = new LRUCache.CachedFile(fileBytes, contentType);
+        cache.put(cleanPath, fileBytes, contentType, cached.etag);
 
-        return new LRUCache.CachedFile(fileBytes, contentType);
+        return cached;
     }
 
     private String sanitizeAndDecodePath(String rawPath) {

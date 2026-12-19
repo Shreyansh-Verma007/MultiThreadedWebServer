@@ -89,7 +89,6 @@ public class RateLimiter implements Filter {
         response.addHeaders("X-RateLimit-Remaining", String.valueOf(Math.max(0, maxRequestsPerSecond - current)));
 
         if (current > maxRequestsPerSecond) {
-            rejectedCount.increment();
             reject(response, retryAfterSeconds);
             return false;
         }
@@ -110,6 +109,7 @@ public class RateLimiter implements Filter {
     }
 
     private void reject(HttpResponse response, long retryAfterSeconds) {
+        rejectedCount.increment();
         response.setStatus(HttpStatus.TOO_MANY_REQUESTS);
         response.addHeaders("Retry-After", String.valueOf(retryAfterSeconds));
         response.addHeaders("Content-Type", "application/json");

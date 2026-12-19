@@ -99,6 +99,9 @@ public class CoreComponentsTest {
         HttpResponse thirdResp = new HttpResponse();
         assertFalse(limiter.filter(req3, thirdResp));
         assertEquals(HttpStatus.TOO_MANY_REQUESTS, thirdResp.getStatus());
+        assertEquals(2, limiter.getTrackedIpCount());
+        assertEquals(2L, limiter.getAllowedCount());
+        assertEquals(1L, limiter.getRejectedCount());
     }
 
     @Test

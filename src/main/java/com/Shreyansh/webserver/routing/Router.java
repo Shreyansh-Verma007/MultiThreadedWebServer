@@ -12,6 +12,7 @@ import com.Shreyansh.webserver.http.HttpRequest;
 import com.Shreyansh.webserver.http.HttpResponse;
 import com.Shreyansh.webserver.http.HttpStatus;
 
+import java.lang.annotation.Annotation;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.net.URLDecoder;
@@ -139,25 +140,15 @@ public class Router {
                 : "";
 
         for (Method method : controllerClass.getDeclaredMethods()) {
-            if (method.isAnnotationPresent(GetMapping.class)) {
-                registerMethod(controller, controllerClass, method, HttpMethod.GET,
-                        combinePaths(basePath, method.getAnnotation(GetMapping.class).value()));
-            }
-            if (method.isAnnotationPresent(PostMapping.class)) {
-                registerMethod(controller, controllerClass, method, HttpMethod.POST,
-                        combinePaths(basePath, method.getAnnotation(PostMapping.class).value()));
-            }
-            if (method.isAnnotationPresent(PutMapping.class)) {
-                registerMethod(controller, controllerClass, method, HttpMethod.PUT,
-                        combinePaths(basePath, method.getAnnotation(PutMapping.class).value()));
-            }
-            if (method.isAnnotationPresent(DeleteMapping.class)) {
-                registerMethod(controller, controllerClass, method, HttpMethod.DELETE,
-                        combinePaths(basePath, method.getAnnotation(DeleteMapping.class).value()));
-            }
-            if (method.isAnnotationPresent(PatchMapping.class)) {
-                registerMethod(controller, controllerClass, method, HttpMethod.PATCH,
-                        combinePaths(basePath, method.getAnnotation(PatchMapping.class).value()));
+            for (Annotation annotation : method.getAnnotations()) {
+                switch (annotation) {
+                    case GetMapping m -> registerMethod(controller, controllerClass, method, HttpMethod.GET, combinePaths(basePath, m.value()));
+                    case PostMapping m -> registerMethod(controller, controllerClass, method, HttpMethod.POST, combinePaths(basePath, m.value()));
+                    case PutMapping m -> registerMethod(controller, controllerClass, method, HttpMethod.PUT, combinePaths(basePath, m.value()));
+                    case DeleteMapping m -> registerMethod(controller, controllerClass, method, HttpMethod.DELETE, combinePaths(basePath, m.value()));
+                    case PatchMapping m -> registerMethod(controller, controllerClass, method, HttpMethod.PATCH, combinePaths(basePath, m.value()));
+                    default -> {}
+                }
             }
         }
     }

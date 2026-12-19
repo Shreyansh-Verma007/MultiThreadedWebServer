@@ -56,19 +56,14 @@ public class RequestProcessor implements Runnable {
                 try {
                     request = HttpParser.parseRequest(inputStream, clientIp);
                 } catch (HttpParser.HttpParseException e) {
-                    if (metrics != null) {
-                        metrics.onRequestStart();
-                    }
-                    long errStart = System.nanoTime();
+                    long errStart = startMetrics();
                     HttpResponse errorResponse = new HttpResponse();
                     errorResponse.setStatus(e.getStatus());
                     errorResponse.addHeaders("Content-Type", "application/json");
                     errorResponse.addHeaders("Connection", "close");
                     errorResponse.setBody("{\"error\": \"" + escapeJson(e.getStatus().getMessage()) + "\"}");
                     errorResponse.send(outputStream);
-                    if (metrics != null) {
-                        metrics.onRequestEnd(e.getStatus().getCode(), System.nanoTime() - errStart);
-                    }
+                    endMetrics(e.getStatus().getCode(), errStart);
                     return;
                 }
 
@@ -77,11 +72,8 @@ public class RequestProcessor implements Runnable {
                 }
 
                 requestsHandled++;
-                long startNanos = System.nanoTime();
+                long startNanos = startMetrics();
                 int statusCode = 0;
-                if (metrics != null) {
-                    metrics.onRequestStart();
-                }
 
                 try {
                     LOGGER.fine("Received: " + request.getMethod() + " " + request.getPath());
@@ -108,17 +100,7 @@ public class RequestProcessor implements Runnable {
                                 LRUCache.CachedFile file = fileHandler.get(path);
 
                                 if (file != null) {
-                                    String ifNoneMatch = request.getHeaders().get("If-None-Match");
-                                    if (file.etag != null && file.etag.equals(ifNoneMatch)) {
-                                        response.setStatus(HttpStatus.NOT_MODIFIED);
-                                        response.addHeaders("ETag", file.etag);
-                                    } else {
-                                        response.setStatus(HttpStatus.OK);
-                                        response.setBody(file.data, file.contentType);
-                                        if (file.etag != null) {
-                                            response.addHeaders("ETag", file.etag);
-                                        }
-                                    }
+                                    applyStaticFileResponse(request, response, file);
                                 }
                             } catch (SecurityException e) {
                                 LOGGER.warning("Forbidden static file request: " + e.getMessage());
@@ -134,26 +116,10 @@ public class RequestProcessor implements Runnable {
                         }
                     }
 
-                    boolean keepAlive = shouldKeepAlive(request, requestsHandled);
-                    if (!response.getHeaders().containsKey("Connection")) {
-                        if (keepAlive) {
-                            response.addHeaders("Connection", "keep-alive");
-                            response.addHeaders("Keep-Alive", "timeout=5, max=" + MAX_KEEP_ALIVE_REQUESTS);
-                        } else {
-                            response.addHeaders("Connection", "close");
-                        }
-                    } else if ("close".equalsIgnoreCase(response.getHeaders().get("Connection"))) {
-                        keepAlive = false;
-                    }
-
+                    boolean keepAlive = resolveKeepAlive(request, response, requestsHandled);
                     boolean includeBody = request.getMethod() != HttpMethod.HEAD
                             && response.getStatus() != HttpStatus.NOT_MODIFIED;
-                    if (includeBody) {
-                        String acceptEncoding = request.getHeaders().get("Accept-Encoding");
-                        if (acceptEncoding != null && acceptEncoding.toLowerCase().contains("gzip")) {
-                            response.compressGzip();
-                        }
-                    }
+                    applyGzipIfAccepted(request, response, includeBody);
                     response.send(outputStream, includeBody);
                     statusCode = response.getStatus().getCode();
 
@@ -162,9 +128,7 @@ public class RequestProcessor implements Runnable {
                     }
                     client.setSoTimeout(2000);
                 } finally {
-                    if (metrics != null) {
-                        metrics.onRequestEnd(statusCode, System.nanoTime() - startNanos);
-                    }
+                    endMetrics(statusCode, startNanos);
                 }
             }
         } catch (IOException e) {
@@ -177,6 +141,58 @@ public class RequestProcessor implements Runnable {
             } catch (IOException e) {
                 LOGGER.log(Level.FINE, "Error closing client socket", e);
             }
+        }
+    }
+
+    private long startMetrics() {
+        if (metrics != null) {
+            metrics.onRequestStart();
+        }
+        return System.nanoTime();
+    }
+
+    private void endMetrics(int statusCode, long startNanos) {
+        if (metrics != null) {
+            metrics.onRequestEnd(statusCode, System.nanoTime() - startNanos);
+        }
+    }
+
+    private static void applyStaticFileResponse(HttpRequest request, HttpResponse response, LRUCache.CachedFile file) {
+        String ifNoneMatch = request.getHeaders().get("If-None-Match");
+        if (file.etag != null && file.etag.equals(ifNoneMatch)) {
+            response.setStatus(HttpStatus.NOT_MODIFIED);
+            response.addHeaders("ETag", file.etag);
+            return;
+        }
+        response.setStatus(HttpStatus.OK);
+        response.setBody(file.data, file.contentType);
+        if (file.etag != null) {
+            response.addHeaders("ETag", file.etag);
+        }
+    }
+
+    private static boolean resolveKeepAlive(HttpRequest request, HttpResponse response, int requestsHandled) {
+        boolean keepAlive = shouldKeepAlive(request, requestsHandled);
+        if (!response.getHeaders().containsKey("Connection")) {
+            if (keepAlive) {
+                response.addHeaders("Connection", "keep-alive");
+                response.addHeaders("Keep-Alive", "timeout=5, max=" + MAX_KEEP_ALIVE_REQUESTS);
+            } else {
+                response.addHeaders("Connection", "close");
+            }
+        } else if ("close".equalsIgnoreCase(response.getHeaders().get("Connection"))) {
+            return false;
+        }
+        return keepAlive;
+    }
+
+    private static void applyGzipIfAccepted(HttpRequest request, HttpResponse response, boolean includeBody) {
+        if (!includeBody) {
+            return;
+        }
+        String acceptEncoding = request.getHeaders().get("Accept-Encoding");
+        if (acceptEncoding != null && acceptEncoding.toLowerCase().contains("gzip")) {
+            response.compressGzip();
         }
     }
 
