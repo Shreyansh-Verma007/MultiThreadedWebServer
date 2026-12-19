@@ -12,7 +12,7 @@ import java.util.logging.Logger;
 
 public class StaticFileHandler {
     private static final Logger LOGGER = Logger.getLogger(StaticFileHandler.class.getName());
-    private final String staticDirectory = "src/main/resources";
+    private static final String STATIC_DIRECTORY = "src/main/resources";
     private final LRUCache cache;
 
     private static final long MAX_FILE_SIZE = 52_428_800;
@@ -39,7 +39,7 @@ public class StaticFileHandler {
             return null;
         }
 
-        Path root = Paths.get(staticDirectory).toAbsolutePath().normalize();
+        Path root = Paths.get(STATIC_DIRECTORY).toAbsolutePath().normalize();
         Path resolvedPath = root.resolve(relativePath).normalize();
 
         if (!resolvedPath.startsWith(root)) {

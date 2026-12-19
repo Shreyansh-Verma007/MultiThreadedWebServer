@@ -9,6 +9,7 @@ import com.Shreyansh.webserver.core.Server;
 import com.Shreyansh.webserver.http.HttpRequest;
 import com.Shreyansh.webserver.http.HttpResponse;
 import com.Shreyansh.webserver.http.HttpStatus;
+import com.Shreyansh.webserver.middleware.CorsFilter;
 import com.Shreyansh.webserver.middleware.FilterChain;
 import com.Shreyansh.webserver.middleware.RateLimiter;
 import com.Shreyansh.webserver.routing.Router;
@@ -16,6 +17,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
@@ -24,6 +26,7 @@ import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.TimeUnit;
+import java.util.zip.GZIPInputStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -248,6 +251,183 @@ public class ServerIntegrationTest {
         second.setRequestProperty("If-None-Match", etag);
         assertEquals(304, second.getResponseCode());
         second.disconnect();
+    }
+
+    @Test
+    public void testCrudLifecycleOnDemoItemsController() throws Exception {
+        // POST -> 201 Created with Location header
+        String createBody = "{\"name\": \"Rate Limiter\", \"category\": \"middleware\"}";
+        HttpURLConnection post = openJsonRequest("POST", "/api/items", createBody);
+        assertEquals(201, post.getResponseCode());
+        String location = post.getHeaderField("Location");
+        assertNotNull(location, "201 response should include Location header");
+        String createdJson = readBody(post);
+        assertTrue(createdJson.contains("\"name\": \"Rate Limiter\""), createdJson);
+        assertTrue(createdJson.contains("\"category\": \"middleware\""), createdJson);
+
+        // GET /{id} -> 200 OK
+        HttpURLConnection getCreated = (HttpURLConnection) URI.create("http://localhost:" + port + location).toURL().openConnection();
+        getCreated.setRequestMethod("GET");
+        assertEquals(200, getCreated.getResponseCode());
+        assertEquals(createdJson, readBody(getCreated));
+
+        // HEAD /{id} -> 200 OK without body
+        String headResp = sendRaw("HEAD " + location + " HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        assertTrue(headResp.startsWith("HTTP/1.1 200 OK\r\n"), headResp);
+        int headSplit = headResp.indexOf("\r\n\r\n");
+        assertTrue(headSplit != -1);
+        assertEquals("", headResp.substring(headSplit + 4));
+
+        // PUT /{id} -> full replacement
+        HttpURLConnection put = openJsonRequest("PUT", location, "{\"name\": \"Token Bucket\", \"category\": \"security\"}");
+        assertEquals(200, put.getResponseCode());
+        String putJson = readBody(put);
+        assertTrue(putJson.contains("\"name\": \"Token Bucket\""), putJson);
+        assertTrue(putJson.contains("\"category\": \"security\""), putJson);
+
+        // PATCH /{id} -> partial update (HttpURLConnection doesn't support PATCH, use raw socket)
+        String patchBody = "{\"category\": \"traffic\"}";
+        byte[] patchBytes = patchBody.getBytes(StandardCharsets.UTF_8);
+        String patchRaw = "PATCH " + location + " HTTP/1.1\r\n"
+                + "Host: localhost\r\n"
+                + "Content-Type: application/json\r\n"
+                + "Content-Length: " + patchBytes.length + "\r\n\r\n"
+                + patchBody;
+        String patchResp = sendRaw(patchRaw);
+        assertTrue(patchResp.startsWith("HTTP/1.1 200 OK\r\n"), patchResp);
+        assertTrue(patchResp.contains("\"name\": \"Token Bucket\""), patchResp);
+        assertTrue(patchResp.contains("\"category\": \"traffic\""), patchResp);
+
+        // DELETE /{id} -> 200 OK, subsequent GET -> 404 Not Found
+        HttpURLConnection delete = (HttpURLConnection) URI.create("http://localhost:" + port + location).toURL().openConnection();
+        delete.setRequestMethod("DELETE");
+        assertEquals(200, delete.getResponseCode());
+        assertTrue(readBody(delete).contains("\"deleted\": true"));
+
+        HttpURLConnection getAfterDelete = (HttpURLConnection) URI.create("http://localhost:" + port + location).toURL().openConnection();
+        getAfterDelete.setRequestMethod("GET");
+        assertEquals(404, getAfterDelete.getResponseCode());
+        getAfterDelete.disconnect();
+
+        // Invalid id and invalid pagination params -> 400 Bad Request
+        HttpURLConnection invalidId = (HttpURLConnection) URI.create("http://localhost:" + port + "/api/items/abc").toURL().openConnection();
+        invalidId.setRequestMethod("GET");
+        assertEquals(400, invalidId.getResponseCode());
+        invalidId.disconnect();
+
+        HttpURLConnection invalidLimit = (HttpURLConnection) URI.create("http://localhost:" + port + "/api/items?limit=-1").toURL().openConnection();
+        invalidLimit.setRequestMethod("GET");
+        assertEquals(400, invalidLimit.getResponseCode());
+        invalidLimit.disconnect();
+    }
+
+    @Test
+    public void testQueryParamFilteringAndPagination() throws Exception {
+        HttpURLConnection con = (HttpURLConnection) URI.create(
+                "http://localhost:" + port + "/api/items?category=networking&q=http&limit=1&offset=0"
+        ).toURL().openConnection();
+        con.setRequestMethod("GET");
+        assertEquals(200, con.getResponseCode());
+        String body = readBody(con);
+        assertTrue(body.contains("\"total\": 1"), body);
+        assertTrue(body.contains("\"count\": 1"), body);
+        assertTrue(body.contains("HTTP/1.1 Parser"), body);
+        assertFalse(body.contains("Trie Router"), body);
+    }
+
+    @Test
+    public void testRequestInspectEchoesParamsHeadersAndBody() throws Exception {
+        HttpURLConnection getCon = (HttpURLConnection) URI.create(
+                "http://localhost:" + port + "/api/inspect/order%2042?search=hello%20world&page=2"
+        ).toURL().openConnection();
+        getCon.setRequestMethod("GET");
+        getCon.setRequestProperty("X-Custom-Header", "demo-value");
+        assertEquals(200, getCon.getResponseCode());
+        String getJson = readBody(getCon);
+        assertTrue(getJson.contains("\"method\": \"GET\""), getJson);
+        assertTrue(getJson.contains("\"id\": \"order 42\""), getJson);
+        assertTrue(getJson.contains("\"search\": \"hello world\""), getJson);
+        assertTrue(getJson.contains("\"page\": \"2\""), getJson);
+        assertTrue(getJson.contains("\"X-Custom-Header\": \"demo-value\""), getJson);
+
+        String postPayload = "{\"msg\": \"café\"}";
+        HttpURLConnection postCon = openJsonRequest("POST", "/api/inspect?source=demo", postPayload);
+        assertEquals(200, postCon.getResponseCode());
+        String postJson = readBody(postCon);
+        assertTrue(postJson.contains("\"method\": \"POST\""), postJson);
+        assertTrue(postJson.contains("\"source\": \"demo\""), postJson);
+        assertTrue(postJson.contains("café"), postJson);
+    }
+
+    @Test
+    public void testGzipCompressionOnDynamicResponse() throws Exception {
+        String largePayload = "{\"data\": \"" + "x".repeat(400) + "\"}";
+        byte[] bytes = largePayload.getBytes(StandardCharsets.UTF_8);
+        HttpURLConnection con = (HttpURLConnection) URI.create("http://localhost:" + port + "/api/inspect").toURL().openConnection();
+        con.setRequestMethod("POST");
+        con.setDoOutput(true);
+        con.setRequestProperty("Content-Type", "application/json");
+        con.setRequestProperty("Content-Length", String.valueOf(bytes.length));
+        con.setRequestProperty("Accept-Encoding", "gzip");
+        try (OutputStream out = con.getOutputStream()) {
+            out.write(bytes);
+            out.flush();
+        }
+        assertEquals(200, con.getResponseCode());
+        assertEquals("gzip", con.getHeaderField("Content-Encoding"));
+
+        byte[] compressed;
+        try (InputStream in = con.getInputStream()) {
+            compressed = in.readAllBytes();
+        }
+        try (GZIPInputStream gzip = new GZIPInputStream(new ByteArrayInputStream(compressed))) {
+            String decompressed = new String(gzip.readAllBytes(), StandardCharsets.UTF_8);
+            assertTrue(decompressed.contains("x".repeat(400)));
+        }
+    }
+
+    @Test
+    public void testOptionsCorsPreflightEndToEnd() throws Exception {
+        Router isolatedRouter = new Router();
+        FilterChain isolatedFilters = new FilterChain();
+        isolatedFilters.addFilter(new CorsFilter());
+        Server isolatedServer = new Server(0, 4, isolatedRouter, isolatedFilters, new StaticFileHandler(new LRUCache(10)));
+        Thread isolatedThread = new Thread(isolatedServer::start);
+        isolatedThread.start();
+        try {
+            assertTrue(isolatedServer.awaitStarted(5, TimeUnit.SECONDS));
+            HttpURLConnection con = (HttpURLConnection) URI.create(
+                    "http://localhost:" + isolatedServer.getPort() + "/api/items"
+            ).toURL().openConnection();
+            con.setRequestMethod("OPTIONS");
+            assertEquals(200, con.getResponseCode());
+            assertEquals("*", con.getHeaderField("Access-Control-Allow-Origin"));
+            assertTrue(con.getHeaderField("Access-Control-Allow-Methods").contains("PATCH"));
+            con.disconnect();
+        } finally {
+            isolatedServer.stop();
+            isolatedThread.join(5000);
+        }
+    }
+
+    private HttpURLConnection openJsonRequest(String method, String path, String jsonBody) throws Exception {
+        HttpURLConnection con = (HttpURLConnection) URI.create("http://localhost:" + port + path).toURL().openConnection();
+        con.setRequestMethod(method);
+        con.setDoOutput(true);
+        byte[] bytes = jsonBody.getBytes(StandardCharsets.UTF_8);
+        con.setRequestProperty("Content-Type", "application/json");
+        con.setRequestProperty("Content-Length", String.valueOf(bytes.length));
+        try (OutputStream out = con.getOutputStream()) {
+            out.write(bytes);
+            out.flush();
+        }
+        return con;
+    }
+
+    private static String readBody(HttpURLConnection con) throws Exception {
+        try (InputStream in = con.getInputStream()) {
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
     }
 
     @RestController

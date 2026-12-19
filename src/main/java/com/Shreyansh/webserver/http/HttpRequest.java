@@ -56,8 +56,16 @@ public class HttpRequest {
         return queryParams.getOrDefault(name, defaultValue);
     }
 
+    public Map<String, String> getQueryParams() {
+        return queryParams;
+    }
+
     public String getPathParam(String name) {
         return pathParams.get(name);
+    }
+
+    public Map<String, String> getPathParams() {
+        return pathParams;
     }
 
     public void setPathParams(Map<String, String> pathParams) {

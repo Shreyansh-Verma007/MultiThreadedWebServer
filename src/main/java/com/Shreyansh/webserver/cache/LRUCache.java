@@ -31,25 +31,21 @@ public class LRUCache {
         this.maxBytes = maxBytes;
         this.currentBytes = 0;
         this.map = new HashMap<>(capacity);
-        head = new Node("", null, "", null);
-        tail = new Node("", null, "", null);
+        head = new Node("", null);
+        tail = new Node("", null);
         head.next = tail;
         tail.prev = head;
     }
 
     private static class Node {
-        String key;
-        byte[] value;
-        String contentType;
-        String etag;
+        final String key;
+        final CachedFile file;
         Node prev;
         Node next;
 
-        Node(String key, byte[] value, String contentType, String etag) {
+        Node(String key, CachedFile file) {
             this.key = key;
-            this.value = value;
-            this.contentType = contentType;
-            this.etag = etag;
+            this.file = file;
         }
     }
 
@@ -78,34 +74,45 @@ public class LRUCache {
         return "\"" + Long.toHexString(crc.getValue()) + "-" + data.length + "\"";
     }
 
-    private void insertToFront(Node node) {
-        map.put(node.key, node);
-        if (node.value != null) {
-            currentBytes += node.value.length;
-        }
+    private void attachToFront(Node node) {
         head.next.prev = node;
         node.next = head.next;
         head.next = node;
         node.prev = head;
     }
 
-    private void remove(Node node) {
-        map.remove(node.key);
-        if (node.value != null) {
-            currentBytes -= node.value.length;
-        }
+    private void detach(Node node) {
         node.prev.next = node.next;
         node.next.prev = node.prev;
+    }
+
+    private void moveToFront(Node node) {
+        detach(node);
+        attachToFront(node);
+    }
+
+    private void insertToFront(Node node) {
+        map.put(node.key, node);
+        if (node.file != null && node.file.data != null) {
+            currentBytes += node.file.data.length;
+        }
+        attachToFront(node);
+    }
+
+    private void remove(Node node) {
+        map.remove(node.key);
+        if (node.file != null && node.file.data != null) {
+            currentBytes -= node.file.data.length;
+        }
+        detach(node);
     }
 
     public synchronized CachedFile get(String key) {
         Node node = map.get(key);
         if (node != null) {
             hits++;
-            CachedFile result = new CachedFile(node.value, node.contentType, node.etag);
-            remove(node);
-            insertToFront(node);
-            return result;
+            moveToFront(node);
+            return node.file;
         }
         misses++;
         return null;
@@ -129,7 +136,7 @@ public class LRUCache {
         while (!map.isEmpty() && (map.size() >= capacity || currentBytes + value.length > maxBytes)) {
             remove(tail.prev);
         }
-        Node node = new Node(key, value, contentType, etag);
+        Node node = new Node(key, new CachedFile(value, contentType, etag));
         insertToFront(node);
     }
 

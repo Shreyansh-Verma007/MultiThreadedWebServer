@@ -37,7 +37,7 @@ public class RateLimiter implements Filter {
 
     private static class Bucket {
         int count = 0;
-        long lastReset;
+        volatile long lastReset;
 
         Bucket(long now) {
             this.lastReset = now;

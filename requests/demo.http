@@ -21,3 +21,71 @@ Content-Type: application/json
 
 ### Not Found check (expects 404)
 GET {{host}}/does-not-exist
+
+### --- In-memory CRUD demo (/api/items) ---
+
+### List all seeded items
+GET {{host}}/api/items
+Accept: application/json
+
+### List items with query filtering and pagination
+GET {{host}}/api/items?category=networking&q=http&limit=5&offset=0
+Accept: application/json
+
+### List items with gzip compression enabled
+GET {{host}}/api/items
+Accept: application/json
+Accept-Encoding: gzip
+
+### Get single item by path parameter
+GET {{host}}/api/items/1
+Accept: application/json
+
+### HEAD single item (headers only, no body)
+HEAD {{host}}/api/items/1
+
+### Invalid item id (expects 400)
+GET {{host}}/api/items/not-a-number
+
+### Create a new item (expects 201 + Location header)
+POST {{host}}/api/items
+Content-Type: application/json
+
+{"name": "Rate Limiter", "category": "middleware"}
+
+### Full replace with PUT (expects 200)
+PUT {{host}}/api/items/1
+Content-Type: application/json
+
+{"name": "HTTP/1.1 Parser v2", "category": "networking"}
+
+### Partial update with PATCH (expects 200)
+PATCH {{host}}/api/items/1
+Content-Type: application/json
+
+{"category": "core"}
+
+### Delete item (expects 200)
+DELETE {{host}}/api/items/2
+
+### Delete missing item (expects 404)
+DELETE {{host}}/api/items/999
+
+### CORS preflight check (expects 200 + Access-Control-Allow-* headers)
+OPTIONS {{host}}/api/items
+
+### --- Request inspector (/api/inspect) ---
+
+### Inspect GET with query parameters and custom header
+GET {{host}}/api/inspect?search=hello%20world&page=2
+X-Custom-Header: demo-value
+
+### Inspect GET with URL-encoded path parameter and query parameter
+GET {{host}}/api/inspect/order%2042?verbose=true
+
+### Inspect POST body, headers, and query parameters
+POST {{host}}/api/inspect?source=demo
+Content-Type: application/json
+X-Trace-Id: abc-123
+
+{"hello": "world"}

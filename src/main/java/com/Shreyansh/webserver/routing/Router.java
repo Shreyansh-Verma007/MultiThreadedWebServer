@@ -111,11 +111,8 @@ public class Router {
                     .map(Enum::name)
                     .sorted()
                     .collect(Collectors.joining(", "));
-            HttpResponse httpResponse = new HttpResponse();
-            httpResponse.setStatus(HttpStatus.METHOD_NOT_ALLOWED);
+            HttpResponse httpResponse = jsonError(HttpStatus.METHOD_NOT_ALLOWED, "Method Not Allowed");
             httpResponse.addHeaders("Allow", allowed);
-            httpResponse.addHeaders("Content-Type", "application/json");
-            httpResponse.setBody("{\"error\": \"Method Not Allowed\"}");
             return httpResponse;
         } else {
             HttpResponse httpResponse = new HttpResponse();
@@ -125,8 +122,10 @@ public class Router {
     }
 
     /**
-     * Scans a {@link RestController} instance for {@link GetMapping} and {@link PostMapping}
-     * methods, validates their signatures, and registers them as routes.
+     * Scans a {@link RestController} instance for HTTP method mapping annotations
+     * ({@link GetMapping}, {@link PostMapping}, {@link PutMapping}, {@link DeleteMapping},
+     * {@link PatchMapping}) with optional class-level {@link RequestMapping}, validates their
+     * signatures, and registers them as routes.
      *
      * @param controller controller object to register
      * @throws IllegalArgumentException if a mapped method has an invalid signature or duplicates an existing route
@@ -178,24 +177,24 @@ public class Router {
         RouteHandler handler = request -> {
             try {
                 return (HttpResponse) method.invoke(controller, request);
-            } catch (InvocationTargetException e) {
-                Throwable cause = e.getCause() != null ? e.getCause() : e;
-                LOGGER.log(Level.WARNING, "Error executing " + httpMethod + " " + path, cause);
-                HttpResponse errorResponse = new HttpResponse();
-                errorResponse.setStatus(HttpStatus.INTERNAL_ERROR);
-                errorResponse.addHeaders("Content-Type", "application/json");
-                errorResponse.setBody("{\"error\": \"Internal Server Error\"}");
-                return errorResponse;
             } catch (Exception e) {
-                LOGGER.log(Level.WARNING, "Error invoking " + httpMethod + " " + path, e);
-                HttpResponse errorResponse = new HttpResponse();
-                errorResponse.setStatus(HttpStatus.INTERNAL_ERROR);
-                errorResponse.addHeaders("Content-Type", "application/json");
-                errorResponse.setBody("{\"error\": \"Internal Server Error\"}");
-                return errorResponse;
+                Throwable cause = (e instanceof InvocationTargetException ite && ite.getCause() != null)
+                        ? ite.getCause()
+                        : e;
+                String action = e instanceof InvocationTargetException ? "executing " : "invoking ";
+                LOGGER.log(Level.WARNING, "Error " + action + httpMethod + " " + path, cause);
+                return jsonError(HttpStatus.INTERNAL_ERROR, "Internal Server Error");
             }
         };
         this.addRoute(httpMethod, path, handler);
         LOGGER.info("Mapped " + httpMethod + ": " + path + " onto " + controllerClass.getSimpleName() + "." + method.getName());
+    }
+
+    private static HttpResponse jsonError(HttpStatus status, String message) {
+        HttpResponse response = new HttpResponse();
+        response.setStatus(status);
+        response.addHeaders("Content-Type", "application/json");
+        response.setBody("{\"error\": \"" + message + "\"}");
+        return response;
     }
 }

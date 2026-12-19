@@ -2,9 +2,7 @@ package com.Shreyansh.webserver.http;
 
 // HTTP status codes and standard reason phrases emitted by the server.
 public enum HttpStatus {
-    OK(200, "OK"),
-
-    NOT_MODIFIED(304, "Not Modified"),
+    OK(200, "OK"), CREATED(201, "Created"), NOT_MODIFIED(304, "Not Modified"),
 
     BAD_REQUEST(400, "Bad Request"),
 
