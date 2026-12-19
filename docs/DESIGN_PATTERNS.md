@@ -1,6 +1,6 @@
 # Design Patterns & Code Hygiene
 
-This document maps the design patterns intentionally used in `MultithreadedWebServer`, notes their trade-offs, and records the dead-code / pattern cleanups applied.
+This document maps the design patterns used in `MultithreadedWebServer` and records the main architectural trade-offs.
 
 ## Patterns Used
 
@@ -24,21 +24,11 @@ This document maps the design patterns intentionally used in `MultithreadedWebSe
 - **`StaticFileHandler` fallback inside `RequestProcessor`:** ties static serving to `404` responses from `Router` for `GET`/`HEAD` requests. Keeps the `Router` focused purely on dynamic routes, at the cost of checking the `Trie` before static files.
 - **No external JSON library:** `JsonUtil` handles flat top-level string extraction and full JSON string escaping so the runtime stays at zero dependencies. Nested objects/arrays or non-string fields are intentionally out of scope for the demo controller.
 
-## Dead Code & Design-Pattern Cleanups Applied
+## Invariants & Implementation Notes
 
-1. **Fixed JMM visibility race in `RateLimiter.Bucket.lastReset`:**
-   - Marked `lastReset` as `volatile`. Previously, the GC loop read `e.getValue().lastReset` outside `synchronized (bucket)` while request threads updated it inside the lock — a data race under the Java Memory Model.
-2. **Eliminated redundant work & per-hit allocation in `LRUCache`:**
-   - Stored `CachedFile` directly on `Node` (removed duplicated `value`, `contentType`, and `etag` fields and avoided allocating a `new CachedFile(...)` on every cache hit).
-   - Added `detach` / `attachToFront` / `moveToFront` so `get()` only relinks doubly-linked list pointers instead of calling `map.remove`, `map.put`, `currentBytes -= len`, and `currentBytes += len` on every hit.
-3. **Deduplicated error handling & fixed stale Javadoc in `Router`:**
-   - Collapsed duplicated `catch (InvocationTargetException)` and `catch (Exception)` blocks in `registerMethod` into a single handler.
-   - Extracted `jsonError(HttpStatus, String)` shared by `405` and `500` responses.
-   - Updated `registerController` Javadoc to include `@PutMapping`, `@DeleteMapping`, `@PatchMapping`, and `@RequestMapping` (previously only listed `@GetMapping` and `@PostMapping`).
-4. **Made `StaticFileHandler.STATIC_DIRECTORY` a `static final` constant:**
-   - Was previously an instance field holding an identical literal across every instance.
-5. **Removed unused duplication in new demo controllers:**
-   - Shared JSON escaping, UTF-8 body decoding, and flat field extraction in package-private `JsonUtil` instead of duplicating across `DemoItemController` and `RequestInspectController`.
-
-### Public API Intentionally Retained
-- `LRUCache.remove(String key)` and the 4-argument `RequestProcessor(Socket, Router, FilterChain, StaticFileHandler)` constructor have no internal callers inside `src/main`, but are clean, documented entry points for cache invalidation and standalone/test usage.
+- **`RateLimiter.Bucket.lastReset` is `volatile`:** the single-flight GC loop scans bucket timestamps without acquiring each bucket's monitor, while request threads update `lastReset` under `synchronized (bucket)`.
+- **`LRUCache.Node` holds `CachedFile` directly:** `get()` moves the node via pointer relinking (`detach` / `attachToFront`) without mutating the `HashMap`, recalculating byte totals, or allocating a new wrapper object.
+- **`Router` shares `jsonError(HttpStatus, String)`:** `405` and `500` responses use a single JSON error builder, and `registerMethod` handles both `InvocationTargetException` and reflection errors in one path.
+- **`StaticFileHandler.STATIC_DIRECTORY` is `static final`:** all handler instances share the same root directory constant.
+- **Shared controller JSON helper:** `JsonUtil` centralizes JSON escaping, UTF-8 body decoding, and flat field extraction across `DemoItemController` and `RequestInspectController`.
+- **Public API retained for external callers:** `LRUCache.remove(String key)` and the 4-argument `RequestProcessor(Socket, Router, FilterChain, StaticFileHandler)` constructor provide cache invalidation and metrics-free execution.
