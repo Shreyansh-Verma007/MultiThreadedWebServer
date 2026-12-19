@@ -233,6 +233,25 @@ public class ServerIntegrationTest {
         }
     }
 
+    @Test
+    public void testStaticFileEtagReturns304NotModified() throws Exception {
+        URL url = URI.create("http://localhost:" + port + "/index.html").toURL();
+        HttpURLConnection first = (HttpURLConnection) url.openConnection();
+        first.setRequestMethod("GET");
+        assertEquals(200, first.getResponseCode());
+        String etag = first.getHeaderField("ETag");
+        assertNotNull(etag, "Static file response should include ETag");
+        try (InputStream in = first.getInputStream()) {
+            in.readAllBytes();
+        }
+
+        HttpURLConnection second = (HttpURLConnection) url.openConnection();
+        second.setRequestMethod("GET");
+        second.setRequestProperty("If-None-Match", etag);
+        assertEquals(304, second.getResponseCode());
+        second.disconnect();
+    }
+
     @RestController
     public static class TestApiController {
         @GetMapping("/api/test")

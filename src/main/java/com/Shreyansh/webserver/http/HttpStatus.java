@@ -4,6 +4,8 @@ package com.Shreyansh.webserver.http;
 public enum HttpStatus {
     OK(200, "OK"),
 
+    NOT_MODIFIED(304, "Not Modified"),
+
     BAD_REQUEST(400, "Bad Request"),
 
     FORBIDDEN(403, "Forbidden"),

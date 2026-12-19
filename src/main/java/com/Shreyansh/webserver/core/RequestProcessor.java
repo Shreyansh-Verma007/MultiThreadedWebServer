@@ -108,8 +108,17 @@ public class RequestProcessor implements Runnable {
                                 LRUCache.CachedFile file = fileHandler.get(path);
 
                                 if (file != null) {
-                                    response.setStatus(HttpStatus.OK);
-                                    response.setBody(file.data, file.contentType);
+                                    String ifNoneMatch = request.getHeaders().get("If-None-Match");
+                                    if (file.etag != null && file.etag.equals(ifNoneMatch)) {
+                                        response.setStatus(HttpStatus.NOT_MODIFIED);
+                                        response.addHeaders("ETag", file.etag);
+                                    } else {
+                                        response.setStatus(HttpStatus.OK);
+                                        response.setBody(file.data, file.contentType);
+                                        if (file.etag != null) {
+                                            response.addHeaders("ETag", file.etag);
+                                        }
+                                    }
                                 }
                             } catch (SecurityException e) {
                                 LOGGER.warning("Forbidden static file request: " + e.getMessage());
@@ -137,7 +146,14 @@ public class RequestProcessor implements Runnable {
                         keepAlive = false;
                     }
 
-                    boolean includeBody = request.getMethod() != HttpMethod.HEAD;
+                    boolean includeBody = request.getMethod() != HttpMethod.HEAD
+                            && response.getStatus() != HttpStatus.NOT_MODIFIED;
+                    if (includeBody) {
+                        String acceptEncoding = request.getHeaders().get("Accept-Encoding");
+                        if (acceptEncoding != null && acceptEncoding.toLowerCase().contains("gzip")) {
+                            response.compressGzip();
+                        }
+                    }
                     response.send(outputStream, includeBody);
                     statusCode = response.getStatus().getCode();
 

@@ -1,11 +1,13 @@
 package com.Shreyansh.webserver.http;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.zip.GZIPOutputStream;
 
 public class HttpResponse {
     private HttpStatus httpStatus;
@@ -60,6 +62,42 @@ public class HttpResponse {
             this.addHeaders("Content-Type", contentType);
         }
         this.headers.put("Content-Length", String.valueOf(this.body.length));
+    }
+
+    /**
+     * Compresses the response body with gzip when the payload is large enough and compressible.
+     */
+    public void compressGzip() {
+        if (body.length < 256 || headers.containsKey("Content-Encoding")) {
+            return;
+        }
+        String contentType = headers.getOrDefault("Content-Type", "");
+        if (!isCompressible(contentType)) {
+            return;
+        }
+        try (ByteArrayOutputStream baos = new ByteArrayOutputStream();
+             GZIPOutputStream gzip = new GZIPOutputStream(baos)) {
+            gzip.write(body);
+            gzip.finish();
+            byte[] compressed = baos.toByteArray();
+            if (compressed.length < body.length) {
+                this.body = compressed;
+                this.headers.put("Content-Encoding", "gzip");
+                this.headers.put("Vary", "Accept-Encoding");
+                this.headers.put("Content-Length", String.valueOf(compressed.length));
+            }
+        } catch (IOException ignored) {
+            // Fall back to uncompressed body
+        }
+    }
+
+    private static boolean isCompressible(String contentType) {
+        String lower = contentType.toLowerCase();
+        return lower.startsWith("text/")
+                || lower.contains("application/json")
+                || lower.contains("application/javascript")
+                || lower.contains("application/xml")
+                || lower.contains("image/svg+xml");
     }
 
     public void send(OutputStream out) throws IOException {

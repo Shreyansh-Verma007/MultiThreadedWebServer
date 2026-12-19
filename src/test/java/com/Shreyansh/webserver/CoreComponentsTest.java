@@ -209,4 +209,21 @@ public class CoreComponentsTest {
             return r;
         }
     }
+
+    @Test
+    public void testCorsFilterAndGzipCompression() {
+        com.Shreyansh.webserver.middleware.CorsFilter cors = new com.Shreyansh.webserver.middleware.CorsFilter();
+        HttpRequest optionsReq = new HttpRequest(
+                HttpMethod.OPTIONS, "/api/test", "HTTP/1.1", Collections.emptyMap(), "", "127.0.0.1");
+        HttpResponse optionsResp = new HttpResponse();
+        assertFalse(cors.filter(optionsReq, optionsResp));
+        assertEquals(HttpStatus.OK, optionsResp.getStatus());
+        assertEquals("*", optionsResp.getHeaders().get("Access-Control-Allow-Origin"));
+
+        HttpResponse gzipResp = new HttpResponse();
+        gzipResp.addHeaders("Content-Type", "application/json");
+        gzipResp.setBody("{\"data\": \"" + "a".repeat(512) + "\"}");
+        gzipResp.compressGzip();
+        assertEquals("gzip", gzipResp.getHeaders().get("Content-Encoding"));
+    }
 }

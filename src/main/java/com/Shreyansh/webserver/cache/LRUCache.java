@@ -2,6 +2,7 @@ package com.Shreyansh.webserver.cache;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.zip.CRC32;
 
 public class LRUCache {
 
@@ -30,8 +31,8 @@ public class LRUCache {
         this.maxBytes = maxBytes;
         this.currentBytes = 0;
         this.map = new HashMap<>(capacity);
-        head = new Node("", null, "");
-        tail = new Node("", null, "");
+        head = new Node("", null, "", null);
+        tail = new Node("", null, "", null);
         head.next = tail;
         tail.prev = head;
     }
@@ -40,24 +41,41 @@ public class LRUCache {
         String key;
         byte[] value;
         String contentType;
+        String etag;
         Node prev;
         Node next;
 
-        Node(String key, byte[] value, String contentType) {
+        Node(String key, byte[] value, String contentType, String etag) {
             this.key = key;
             this.value = value;
             this.contentType = contentType;
+            this.etag = etag;
         }
     }
 
     public static class CachedFile {
         public final byte[] data;
         public final String contentType;
+        public final String etag;
 
         public CachedFile(byte[] data, String contentType) {
+            this(data, contentType, computeEtag(data));
+        }
+
+        public CachedFile(byte[] data, String contentType, String etag) {
             this.data = data;
             this.contentType = contentType;
+            this.etag = etag;
         }
+    }
+
+    public static String computeEtag(byte[] data) {
+        if (data == null) {
+            return null;
+        }
+        CRC32 crc = new CRC32();
+        crc.update(data);
+        return "\"" + Long.toHexString(crc.getValue()) + "-" + data.length + "\"";
     }
 
     private void insertToFront(Node node) {
@@ -84,7 +102,7 @@ public class LRUCache {
         Node node = map.get(key);
         if (node != null) {
             hits++;
-            CachedFile result = new CachedFile(node.value, node.contentType);
+            CachedFile result = new CachedFile(node.value, node.contentType, node.etag);
             remove(node);
             insertToFront(node);
             return result;
@@ -107,7 +125,7 @@ public class LRUCache {
         while (!map.isEmpty() && (map.size() >= capacity || currentBytes + value.length > maxBytes)) {
             remove(tail.prev);
         }
-        Node node = new Node(key, value, contentType);
+        Node node = new Node(key, value, contentType, computeEtag(value));
         insertToFront(node);
     }
 
