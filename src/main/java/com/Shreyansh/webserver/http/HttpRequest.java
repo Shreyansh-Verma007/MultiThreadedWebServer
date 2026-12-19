@@ -48,20 +48,12 @@ public class HttpRequest {
 
     public String getRemoteAddr() { return remoteAddr; }
 
-    public Map<String, String> getQueryParams() {
-        return queryParams;
-    }
-
     public String getQueryParam(String name) {
         return queryParams.get(name);
     }
 
     public String getQueryParam(String name, String defaultValue) {
         return queryParams.getOrDefault(name, defaultValue);
-    }
-
-    public Map<String, String> getPathParams() {
-        return pathParams;
     }
 
     public String getPathParam(String name) {

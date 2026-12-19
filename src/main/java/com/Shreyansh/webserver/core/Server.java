@@ -67,10 +67,6 @@ public class Server {
         return startedLatch.await(timeout, unit);
     }
 
-    public ServerMetrics getMetrics() {
-        return metrics;
-    }
-
     public void scanAndStart(String basePackage) {
         LOGGER.info("Scanning " + basePackage + " for controllers...");
         RouteScanner routeScanner = new RouteScanner(this.router);

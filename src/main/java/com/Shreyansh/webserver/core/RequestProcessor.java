@@ -172,7 +172,10 @@ public class RequestProcessor implements Runnable {
     }
 
     private static boolean resolveKeepAlive(HttpRequest request, HttpResponse response, int requestsHandled) {
-        boolean keepAlive = shouldKeepAlive(request, requestsHandled);
+        String reqConn = request.getHeaders().get("Connection");
+        boolean keepAlive = requestsHandled < MAX_KEEP_ALIVE_REQUESTS
+                && !"close".equalsIgnoreCase(reqConn)
+                && ("keep-alive".equalsIgnoreCase(reqConn) || "HTTP/1.1".equalsIgnoreCase(request.getVersion()));
         if (!response.getHeaders().containsKey("Connection")) {
             if (keepAlive) {
                 response.addHeaders("Connection", "keep-alive");
@@ -194,20 +197,6 @@ public class RequestProcessor implements Runnable {
         if (acceptEncoding != null && acceptEncoding.toLowerCase().contains("gzip")) {
             response.compressGzip();
         }
-    }
-
-    private static boolean shouldKeepAlive(HttpRequest request, int requestsHandled) {
-        if (requestsHandled >= MAX_KEEP_ALIVE_REQUESTS) {
-            return false;
-        }
-        String conn = request.getHeaders().get("Connection");
-        if ("close".equalsIgnoreCase(conn)) {
-            return false;
-        }
-        if ("keep-alive".equalsIgnoreCase(conn)) {
-            return true;
-        }
-        return "HTTP/1.1".equalsIgnoreCase(request.getVersion());
     }
 
     private static String escapeJson(String value) {
