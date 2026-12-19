@@ -118,4 +118,32 @@ public class CoreComponentsTest {
             return "nope";
         }
     }
+
+    @Test
+    public void testQueryParamsAndPathVariables() {
+        Router router = new Router();
+        router.addRoute(HttpMethod.GET, "/users/{id}/orders/{orderId}", req -> {
+            HttpResponse resp = new HttpResponse();
+            String id = req.getPathParam("id");
+            String orderId = req.getPathParam("orderId");
+            String filter = req.getQueryParam("filter", "all");
+            resp.setBody(id + ":" + orderId + ":" + filter);
+            return resp;
+        });
+
+        HttpRequest req = new HttpRequest(
+                HttpMethod.GET,
+                "/users/42/orders/abc%20123?filter=recent&unused=1",
+                "HTTP/1.1",
+                Collections.emptyMap(),
+                "",
+                "127.0.0.1"
+        );
+        HttpResponse resp = router.route(req);
+        assertEquals(HttpStatus.OK, resp.getStatus());
+        assertEquals("42", req.getPathParam("id"));
+        assertEquals("abc 123", req.getPathParam("orderId"));
+        assertEquals("recent", req.getQueryParam("filter"));
+        assertEquals("default", req.getQueryParam("missing", "default"));
+    }
 }

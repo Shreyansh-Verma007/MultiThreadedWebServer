@@ -10,6 +10,10 @@ import com.Shreyansh.webserver.http.HttpStatus;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import java.util.stream.Collectors;
@@ -30,7 +34,21 @@ public class Router {
             if (segment.isEmpty()) {
                 continue;
             }
-            currentNode = currentNode.getChildren().computeIfAbsent(segment, k -> new TrieNode());
+            if (segment.startsWith("{") && segment.endsWith("}") && segment.length() > 2) {
+                String paramName = segment.substring(1, segment.length() - 1);
+                TrieNode paramChild = currentNode.getParamChild();
+                if (paramChild == null) {
+                    paramChild = new TrieNode();
+                    paramChild.setParamName(paramName);
+                    currentNode.setParamChild(paramChild);
+                } else if (!paramName.equals(paramChild.getParamName())) {
+                    throw new IllegalArgumentException("Conflicting path variable names at same level: {"
+                            + paramChild.getParamName() + "} vs {" + paramName + "}");
+                }
+                currentNode = paramChild;
+            } else {
+                currentNode = currentNode.getChildren().computeIfAbsent(segment, k -> new TrieNode());
+            }
         }
         if (currentNode.getHandlers().containsKey(httpMethod)) {
             throw new IllegalArgumentException("Duplicate route registered: " + httpMethod + " " + path);
@@ -50,6 +68,7 @@ public class Router {
 
         String[] segments = path.split("/");
         TrieNode currentNode = root;
+        Map<String, String> pathParams = null;
 
         for (String segment : segments) {
             if (segment.isEmpty()) {
@@ -57,9 +76,16 @@ public class Router {
             }
             TrieNode next = currentNode.getChildren().get(segment);
             if (next == null) {
-                HttpResponse httpResponse = new HttpResponse();
-                httpResponse.setStatus(HttpStatus.NOT_FOUND);
-                return httpResponse;
+                next = currentNode.getParamChild();
+                if (next == null) {
+                    HttpResponse httpResponse = new HttpResponse();
+                    httpResponse.setStatus(HttpStatus.NOT_FOUND);
+                    return httpResponse;
+                }
+                if (pathParams == null) {
+                    pathParams = new HashMap<>();
+                }
+                pathParams.put(next.getParamName(), URLDecoder.decode(segment, StandardCharsets.UTF_8));
             }
             currentNode = next;
         }
@@ -70,6 +96,9 @@ public class Router {
             routeHandler = currentNode.getHandlers().get(HttpMethod.GET);
         }
         if (routeHandler != null) {
+            if (pathParams != null) {
+                request.setPathParams(pathParams);
+            }
             return routeHandler.handle(request);
         } else if (!currentNode.getHandlers().isEmpty()) {
             // Path exists but method doesn't match — 405 Method Not Allowed with Allow header (RFC 9110)
