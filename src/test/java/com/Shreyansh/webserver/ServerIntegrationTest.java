@@ -183,7 +183,11 @@ public class ServerIntegrationTest {
                 responseCode = con.getResponseCode();
                 if (responseCode == 429) {
                     retryAfter = con.getHeaderField("Retry-After");
+                    con.disconnect();
                     break;
+                }
+                try (InputStream in = con.getInputStream()) {
+                    in.readAllBytes();
                 }
             }
 
@@ -196,12 +200,36 @@ public class ServerIntegrationTest {
     }
 
     private String sendRaw(String request) throws Exception {
+        String effectiveRequest = request;
+        if (request.contains("HTTP/1.1") && !request.toLowerCase().contains("connection:")) {
+            effectiveRequest = request.replace("\r\n\r\n", "\r\nConnection: close\r\n\r\n");
+        }
         try (Socket socket = new Socket("localhost", port)) {
             socket.setSoTimeout(3000);
             OutputStream out = socket.getOutputStream();
-            out.write(request.getBytes(StandardCharsets.ISO_8859_1));
+            out.write(effectiveRequest.getBytes(StandardCharsets.ISO_8859_1));
             out.flush();
             return new String(socket.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
+        }
+    }
+
+    @Test
+    public void testKeepAliveMultipleRequestsOnSingleSocket() throws Exception {
+        try (Socket socket = new Socket("localhost", port)) {
+            socket.setSoTimeout(3000);
+            OutputStream out = socket.getOutputStream();
+
+            // First request keeps connection open (HTTP/1.1 default), second closes it
+            String twoRequests = "GET /api/test HTTP/1.1\r\nHost: localhost\r\n\r\n"
+                    + "GET /api/test HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+            out.write(twoRequests.getBytes(StandardCharsets.ISO_8859_1));
+            out.flush();
+
+            String response = new String(socket.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
+            int first = response.indexOf("HTTP/1.1 200 OK");
+            int second = response.indexOf("HTTP/1.1 200 OK", first + 1);
+            assertTrue(first != -1 && second != -1, "Expected two 200 OK responses on same socket: " + response);
+            assertTrue(response.contains("Connection: keep-alive\r\n"));
         }
     }
 

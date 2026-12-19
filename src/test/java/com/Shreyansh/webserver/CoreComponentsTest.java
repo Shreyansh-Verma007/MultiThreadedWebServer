@@ -166,4 +166,47 @@ public class CoreComponentsTest {
         assertTrue(metrics.getAverageLatencyMs() >= 2.5);
         assertTrue(metrics.getMaxLatencyMs() >= 4.0);
     }
+
+    @Test
+    public void testRestAnnotationsAndClassLevelRequestMapping() {
+        Router router = new Router();
+        router.registerController(new CrudController());
+
+        HttpResponse putResp = router.route(new HttpRequest(
+                HttpMethod.PUT, "/api/items/7", "HTTP/1.1", Collections.emptyMap(), "", "127.0.0.1"));
+        assertEquals(HttpStatus.OK, putResp.getStatus());
+
+        HttpResponse patchResp = router.route(new HttpRequest(
+                HttpMethod.PATCH, "/api/items/7", "HTTP/1.1", Collections.emptyMap(), "", "127.0.0.1"));
+        assertEquals(HttpStatus.OK, patchResp.getStatus());
+
+        HttpResponse deleteResp = router.route(new HttpRequest(
+                HttpMethod.DELETE, "/api/items/7", "HTTP/1.1", Collections.emptyMap(), "", "127.0.0.1"));
+        assertEquals(HttpStatus.OK, deleteResp.getStatus());
+    }
+
+    @com.Shreyansh.webserver.annotations.RequestMapping("/api/items")
+    @RestController
+    public static class CrudController {
+        @com.Shreyansh.webserver.annotations.PutMapping("/{id}")
+        public HttpResponse update(HttpRequest req) {
+            HttpResponse r = new HttpResponse();
+            r.setBody("put:" + req.getPathParam("id"));
+            return r;
+        }
+
+        @com.Shreyansh.webserver.annotations.PatchMapping("/{id}")
+        public HttpResponse patch(HttpRequest req) {
+            HttpResponse r = new HttpResponse();
+            r.setBody("patch:" + req.getPathParam("id"));
+            return r;
+        }
+
+        @com.Shreyansh.webserver.annotations.DeleteMapping("/{id}")
+        public HttpResponse delete(HttpRequest req) {
+            HttpResponse r = new HttpResponse();
+            r.setBody("delete:" + req.getPathParam("id"));
+            return r;
+        }
+    }
 }

@@ -1,7 +1,11 @@
 package com.Shreyansh.webserver.routing;
 
+import com.Shreyansh.webserver.annotations.DeleteMapping;
 import com.Shreyansh.webserver.annotations.GetMapping;
+import com.Shreyansh.webserver.annotations.PatchMapping;
 import com.Shreyansh.webserver.annotations.PostMapping;
+import com.Shreyansh.webserver.annotations.PutMapping;
+import com.Shreyansh.webserver.annotations.RequestMapping;
 import com.Shreyansh.webserver.annotations.RestController;
 import com.Shreyansh.webserver.http.HttpMethod;
 import com.Shreyansh.webserver.http.HttpRequest;
@@ -130,14 +134,47 @@ public class Router {
         Class<?> controllerClass = controller.getClass();
         if (!controllerClass.isAnnotationPresent(RestController.class)) { return; }
 
+        String basePath = controllerClass.isAnnotationPresent(RequestMapping.class)
+                ? controllerClass.getAnnotation(RequestMapping.class).value()
+                : "";
+
         for (Method method : controllerClass.getDeclaredMethods()) {
             if (method.isAnnotationPresent(GetMapping.class)) {
-                registerMethod(controller, controllerClass, method, HttpMethod.GET, method.getAnnotation(GetMapping.class).value());
+                registerMethod(controller, controllerClass, method, HttpMethod.GET,
+                        combinePaths(basePath, method.getAnnotation(GetMapping.class).value()));
             }
             if (method.isAnnotationPresent(PostMapping.class)) {
-                registerMethod(controller, controllerClass, method, HttpMethod.POST, method.getAnnotation(PostMapping.class).value());
+                registerMethod(controller, controllerClass, method, HttpMethod.POST,
+                        combinePaths(basePath, method.getAnnotation(PostMapping.class).value()));
+            }
+            if (method.isAnnotationPresent(PutMapping.class)) {
+                registerMethod(controller, controllerClass, method, HttpMethod.PUT,
+                        combinePaths(basePath, method.getAnnotation(PutMapping.class).value()));
+            }
+            if (method.isAnnotationPresent(DeleteMapping.class)) {
+                registerMethod(controller, controllerClass, method, HttpMethod.DELETE,
+                        combinePaths(basePath, method.getAnnotation(DeleteMapping.class).value()));
+            }
+            if (method.isAnnotationPresent(PatchMapping.class)) {
+                registerMethod(controller, controllerClass, method, HttpMethod.PATCH,
+                        combinePaths(basePath, method.getAnnotation(PatchMapping.class).value()));
             }
         }
+    }
+
+    private static String combinePaths(String basePath, String methodPath) {
+        String base = basePath == null ? "" : basePath.trim();
+        String sub = methodPath == null ? "" : methodPath.trim();
+        if (base.isEmpty()) {
+            return sub.startsWith("/") ? sub : "/" + sub;
+        }
+        if (base.endsWith("/") && sub.startsWith("/")) {
+            return base + sub.substring(1);
+        }
+        if (!base.endsWith("/") && !sub.startsWith("/") && !sub.isEmpty()) {
+            return base + "/" + sub;
+        }
+        return base + sub;
     }
 
     private void registerMethod(Object controller, Class<?> controllerClass, Method method, HttpMethod httpMethod, String path) {
