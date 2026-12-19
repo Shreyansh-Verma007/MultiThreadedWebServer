@@ -26,16 +26,27 @@ public class RequestProcessor implements Runnable {
     private final Router router;
     private final FilterChain filterChain;
     private final StaticFileHandler fileHandler;
+    private final ServerMetrics metrics;
 
     public RequestProcessor(Socket client, Router router, FilterChain filterChain, StaticFileHandler fileHandler) {
+        this(client, router, filterChain, fileHandler, null);
+    }
+
+    public RequestProcessor(Socket client, Router router, FilterChain filterChain, StaticFileHandler fileHandler, ServerMetrics metrics) {
         this.client = client;
         this.router = router;
         this.filterChain = filterChain;
         this.fileHandler = fileHandler;
+        this.metrics = metrics;
     }
 
     @Override
     public void run() {
+        long startNanos = System.nanoTime();
+        int statusCode = 0;
+        if (metrics != null) {
+            metrics.onRequestStart();
+        }
         try {
             InputStream inputStream = new BufferedInputStream(client.getInputStream());
             OutputStream outputStream = client.getOutputStream();
@@ -52,6 +63,7 @@ public class RequestProcessor implements Runnable {
                 errorResponse.addHeaders("Content-Type", "application/json");
                 errorResponse.setBody("{\"error\": \"" + escapeJson(e.getStatus().getMessage()) + "\"}");
                 errorResponse.send(outputStream);
+                statusCode = e.getStatus().getCode();
                 return;
             }
 
@@ -102,9 +114,13 @@ public class RequestProcessor implements Runnable {
 
             boolean includeBody = request.getMethod() != HttpMethod.HEAD;
             response.send(outputStream, includeBody);
+            statusCode = response.getStatus().getCode();
         } catch (IOException e) {
             LOGGER.log(Level.FINE, "Error processing client", e);
         } finally {
+            if (metrics != null) {
+                metrics.onRequestEnd(statusCode, System.nanoTime() - startNanos);
+            }
             try {
                 if (client != null && !client.isClosed()) {
                     client.close();

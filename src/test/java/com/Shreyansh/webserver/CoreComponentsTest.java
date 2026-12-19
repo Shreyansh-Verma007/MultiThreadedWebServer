@@ -146,4 +146,24 @@ public class CoreComponentsTest {
         assertEquals("recent", req.getQueryParam("filter"));
         assertEquals("default", req.getQueryParam("missing", "default"));
     }
+
+    @Test
+    public void testServerMetricsRecording() {
+        com.Shreyansh.webserver.core.ServerMetrics metrics = new com.Shreyansh.webserver.core.ServerMetrics();
+        metrics.onRequestStart();
+        assertEquals(1, metrics.getActiveRequests());
+        metrics.onRequestEnd(200, 2_000_000L);
+        metrics.onRequestStart();
+        metrics.onRequestEnd(404, 4_000_000L);
+        metrics.incrementRejected();
+
+        assertEquals(0, metrics.getActiveRequests());
+        assertEquals(2L, metrics.getTotalRequests());
+        assertEquals(1L, metrics.getStatus2xx());
+        assertEquals(1L, metrics.getStatus4xx());
+        assertEquals(0L, metrics.getStatus5xx());
+        assertEquals(1L, metrics.getRejectedRequests());
+        assertTrue(metrics.getAverageLatencyMs() >= 2.5);
+        assertTrue(metrics.getMaxLatencyMs() >= 4.0);
+    }
 }

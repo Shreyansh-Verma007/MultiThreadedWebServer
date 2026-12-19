@@ -7,12 +7,15 @@ import com.Shreyansh.webserver.middleware.FilterChain;
 import com.Shreyansh.webserver.routing.Router;
 
 import java.io.IOException;
+import java.lang.management.ManagementFactory;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.Objects;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
@@ -29,6 +32,8 @@ public class Server {
     private final StaticFileHandler fileHandler;
     private volatile ServerSocket serverSocket;
     private final CountDownLatch startedLatch = new CountDownLatch(1);
+    private final ServerMetrics metrics = new ServerMetrics();
+    private ScheduledExecutorService observerExecutor;
 
     public Server(int port, int poolSize, Router router, FilterChain filterChain, StaticFileHandler fileHandler) {
         if (port < 0 || port > 65535) {
@@ -61,6 +66,10 @@ public class Server {
         return startedLatch.await(timeout, unit);
     }
 
+    public ServerMetrics getMetrics() {
+        return metrics;
+    }
+
     public void scanAndStart(String basePackage) {
         LOGGER.info("Scanning " + basePackage + " for controllers...");
         RouteScanner routeScanner = new RouteScanner(this.router);
@@ -76,15 +85,17 @@ public class Server {
                 return;
             }
             LOGGER.info("Server started on port " + getPort());
+            startMetricsObserver();
 
             while (this.isRunning) {
                 try {
                     Socket client = serverSocket.accept();
                     client.setSoTimeout(5000);
-                    RequestProcessor processor = new RequestProcessor(client, this.router, this.filterChain, this.fileHandler);
+                    RequestProcessor processor = new RequestProcessor(client, this.router, this.filterChain, this.fileHandler, this.metrics);
                     try {
                         executor.execute(processor);
                     } catch (RejectedExecutionException rejected) {
+                        metrics.incrementRejected();
                         sendServiceUnavailableAndClose(client);
                     }
                 } catch (IOException e) {
@@ -128,7 +139,64 @@ public class Server {
         }
     }
 
+    private void startMetricsObserver() {
+        observerExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "server-metrics-observer");
+            t.setDaemon(true);
+            return t;
+        });
+        observerExecutor.scheduleAtFixedRate(this::logServerMetrics, 5, 5, TimeUnit.SECONDS);
+    }
+
+    private void logServerMetrics() {
+        try {
+            Runtime rt = Runtime.getRuntime();
+            long heapUsedMb = (rt.totalMemory() - rt.freeMemory()) / (1024 * 1024);
+            long heapMaxMb = rt.maxMemory() / (1024 * 1024);
+            int liveThreads = ManagementFactory.getThreadMXBean().getThreadCount();
+
+            var cache = fileHandler.getCache();
+            long hits = cache.getHits();
+            long misses = cache.getMisses();
+            double hitRate = (hits + misses) == 0 ? 0.0 : (hits * 100.0) / (hits + misses);
+
+            LOGGER.info(String.format(
+                    "[METRICS] Pool[active=%d/%d, queue=%d, completed=%d, rejected503=%d] | "
+                            + "Req[total=%d, active=%d, rps=%.1f, avgMs=%.2f, maxMs=%.2f, 2xx=%d, 4xx=%d, 5xx=%d] | "
+                            + "Cache[entries=%d, bytes=%d, hitRate=%.1f%%] | JVM[heap=%d/%dMB, threads=%d]",
+                    executor.getActiveCount(),
+                    executor.getPoolSize(),
+                    executor.getQueue().size(),
+                    executor.getCompletedTaskCount(),
+                    metrics.getRejectedRequests(),
+                    metrics.getTotalRequests(),
+                    metrics.getActiveRequests(),
+                    metrics.sampleRps(),
+                    metrics.getAverageLatencyMs(),
+                    metrics.getMaxLatencyMs(),
+                    metrics.getStatus2xx(),
+                    metrics.getStatus4xx(),
+                    metrics.getStatus5xx(),
+                    cache.getSize(),
+                    cache.getCurrentBytes(),
+                    hitRate,
+                    heapUsedMb,
+                    heapMaxMb,
+                    liveThreads
+            ));
+        } catch (Exception e) {
+            LOGGER.log(Level.FINE, "Metrics observer error", e);
+        }
+    }
+
     private void shutdown() {
+        if (observerExecutor != null) {
+            observerExecutor.shutdownNow();
+        }
+        int inFlight = metrics.getActiveRequests();
+        if (inFlight > 0) {
+            LOGGER.info("Draining " + inFlight + " active request(s) before shutdown...");
+        }
         executor.shutdown();
         try {
             if (!executor.awaitTermination(30, TimeUnit.SECONDS)) {

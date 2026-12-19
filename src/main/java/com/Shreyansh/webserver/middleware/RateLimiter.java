@@ -6,9 +6,12 @@ import com.Shreyansh.webserver.http.HttpStatus;
 
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.LongAdder;
 
 public class RateLimiter implements Filter {
     private final ConcurrentHashMap<String, Bucket> ipBuckets = new ConcurrentHashMap<>();
+    private final LongAdder allowedCount = new LongAdder();
+    private final LongAdder rejectedCount = new LongAdder();
     private final int maxRequestsPerSecond; // maxRequestsPerSecond: Maximum requests allowed per IP per window (default: 100)
     private final long windowMillis; // windowMillis: Window duration in milliseconds (default: 1000)
     private final int gcThreshold; // gcThreshold Maximum tracked IPs before triggering stale bucket cleanup (default: 10000)
@@ -86,10 +89,24 @@ public class RateLimiter implements Filter {
         response.addHeaders("X-RateLimit-Remaining", String.valueOf(Math.max(0, maxRequestsPerSecond - current)));
 
         if (current > maxRequestsPerSecond) {
+            rejectedCount.increment();
             reject(response, retryAfterSeconds);
             return false;
         }
+        allowedCount.increment();
         return true;
+    }
+
+    public int getTrackedIpCount() {
+        return ipBuckets.size();
+    }
+
+    public long getAllowedCount() {
+        return allowedCount.sum();
+    }
+
+    public long getRejectedCount() {
+        return rejectedCount.sum();
     }
 
     private void reject(HttpResponse response, long retryAfterSeconds) {

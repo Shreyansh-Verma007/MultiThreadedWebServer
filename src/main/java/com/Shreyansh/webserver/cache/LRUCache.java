@@ -12,6 +12,8 @@ public class LRUCache {
     private final Node head;
     private final Node tail;
     private final Map<String, Node> map;
+    private long hits;
+    private long misses;
 
     public LRUCache(int capacity) {
         this(capacity, DEFAULT_MAX_BYTES);
@@ -81,11 +83,13 @@ public class LRUCache {
     public synchronized CachedFile get(String key) {
         Node node = map.get(key);
         if (node != null) {
+            hits++;
             CachedFile result = new CachedFile(node.value, node.contentType);
             remove(node);
             insertToFront(node);
             return result;
         }
+        misses++;
         return null;
     }
 
@@ -116,5 +120,17 @@ public class LRUCache {
 
     public synchronized long getCurrentBytes() {
         return currentBytes;
+    }
+
+    public synchronized int getSize() {
+        return map.size();
+    }
+
+    public synchronized long getHits() {
+        return hits;
+    }
+
+    public synchronized long getMisses() {
+        return misses;
     }
 }

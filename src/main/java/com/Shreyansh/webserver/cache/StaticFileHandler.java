@@ -21,6 +21,10 @@ public class StaticFileHandler {
         this.cache = Objects.requireNonNull(cache, "cache must not be null");
     }
 
+    public LRUCache getCache() {
+        return cache;
+    }
+
     public LRUCache.CachedFile get(String requestPath) throws IOException {
         String cleanPath = sanitizeAndDecodePath(requestPath);
 
