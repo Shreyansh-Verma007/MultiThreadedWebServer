@@ -20,6 +20,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 /**
  * Manual end-to-end loopback benchmark using the real Server, RouteScanner,
@@ -27,12 +29,24 @@ import java.util.concurrent.atomic.AtomicInteger;
  * Not annotated with @Test so it does not run during CI unit tests.
  */
 public final class ServerBenchmark {
+    private static final Logger APP_LOGGER = Logger.getLogger("com.Shreyansh.webserver");
     private static final int WARMUP_PER_SCENARIO = 2000;
     private static final int SERVER_POOL_SIZE = 100;
+    private static final String SCENARIO_HEADER = String.format(
+            "%-54s  %3s  %8s  %4s  %8s  %6s  %6s  %6s  %6s  %6s",
+            "Scenario", "Cli", "Reqs", "Err", "RPS", "Avg", "p50", "p95", "p99", "Max");
+    private static final String SCENARIO_RULE = "-".repeat(SCENARIO_HEADER.length());
+    private static final String SWEEP_HEADER = String.format(
+            "%7s  %8s  %4s  %8s  %6s  %6s  %6s  %6s  %6s",
+            "Clients", "Reqs", "Err", "RPS", "Avg", "p50", "p95", "p99", "Max");
+    private static final String SWEEP_RULE = "-".repeat(SWEEP_HEADER.length());
 
     private ServerBenchmark() {}
 
     public static void main(String[] args) throws Exception {
+        // Silence INFO logs (route mappings, periodic metrics) so terminal tables stay clean.
+        APP_LOGGER.setLevel(Level.WARNING);
+
         Router router = new Router();
         // Omit RateLimiter to measure raw server throughput rather than the 100 req/s/IP limit.
         FilterChain filterChain = new FilterChain();
@@ -70,9 +84,9 @@ public final class ServerBenchmark {
             printSize("GET /index.html", idxPlain, idxGzip);
             printSize("POST /api/inspect (432B JSON)", postPlain, postGzip);
 
-            System.out.println("\n=== Endpoint Benchmarks (8 clients, 4000 requests unless noted) ===");
-            System.out.println("| Scenario | Clients | Requests | Errors | Throughput (req/s) | Avg (ms) | p50 (ms) | p95 (ms) | p99 (ms) | Max (ms) |");
-            System.out.println("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
+            System.out.println("\n=== Endpoint Benchmarks (8 clients, 4000 requests unless noted, latencies in ms) ===");
+            System.out.println(SCENARIO_HEADER);
+            System.out.println(SCENARIO_RULE);
 
             runScenario(port, "GET /api/status (conn/req)", getStatusClose, 8, 2000, false);
             runScenario(port, "GET /api/status (keep-alive)", getStatusKeepAlive, 8, 4000, true);
@@ -82,9 +96,9 @@ public final class ServerBenchmark {
             runScenario(port, "POST /api/inspect (plain, keep-alive)", postInspectPlain, 8, 4000, true);
             runScenario(port, "POST /api/inspect (gzip, keep-alive)", postInspectGzip, 8, 4000, true);
 
-            System.out.println("\n=== Concurrency Sweep: GET /api/items (keep-alive, 4000 total reqs) ===");
-            System.out.println("| Clients | Requests | Errors | Throughput (req/s) | Avg (ms) | p50 (ms) | p95 (ms) | p99 (ms) | Max (ms) |");
-            System.out.println("|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
+            System.out.println("\n=== Concurrency Sweep: GET /api/items (keep-alive, 4000 total reqs, latencies in ms) ===");
+            System.out.println(SWEEP_HEADER);
+            System.out.println(SWEEP_RULE);
             for (int clients : new int[]{1, 8, 32, 64}) {
                 runScenario(port, clients + " clients", getItemsFiltered, clients, 4000, true);
             }
@@ -95,10 +109,11 @@ public final class ServerBenchmark {
             Runtime rt = Runtime.getRuntime();
             long usedMb = (rt.totalMemory() - rt.freeMemory()) / (1024 * 1024);
             long totalMb = rt.totalMemory() / (1024 * 1024);
-            System.out.printf("%n=== LRUCache Stats ===%nEntries: %d, Bytes: %d, Hits: %d, Misses: %d, Hit rate: %.2f%%%n",
-                    cache.getSize(), cache.getCurrentBytes(), hits, misses, hitRate);
-            System.out.printf("=== JVM Memory (end of run) ===%nUsed heap: %d MB, Committed heap: %d MB%n",
-                    usedMb, totalMb);
+            System.out.println("\n=== Summary ===");
+            System.out.printf("  %-18s : entries=%d, bytes=%,d, hits=%,d, misses=%,d, hitRate=%.2f%%%n",
+                    "LRUCache", cache.getSize(), cache.getCurrentBytes(), hits, misses, hitRate);
+            System.out.printf("  %-18s : used=%d MB, committed=%d MB%n",
+                    "JVM Heap (end)", usedMb, totalMb);
         } finally {
             server.stop();
             serverThread.join(5000);
@@ -108,11 +123,10 @@ public final class ServerBenchmark {
     private static void printEnvironment() {
         Runtime rt = Runtime.getRuntime();
         System.out.println("=== Benchmark Environment ===");
-        System.out.printf("Java: %s (%s)%n", System.getProperty("java.version"), System.getProperty("java.vendor"));
-        System.out.printf("OS: %s %s (%s)%n", System.getProperty("os.name"), System.getProperty("os.version"), System.getProperty("os.arch"));
-        System.out.printf("Available processors: %d%n", rt.availableProcessors());
-        System.out.printf("Max heap: %d MB%n", rt.maxMemory() / (1024 * 1024));
-        System.out.printf("Server pool size: %d, queue capacity: %d%n", SERVER_POOL_SIZE, Math.max(SERVER_POOL_SIZE * 4, 256));
+        System.out.printf("  %-18s : %s (%s)%n", "Java", System.getProperty("java.version"), System.getProperty("java.vendor"));
+        System.out.printf("  %-18s : %s %s (%s)%n", "OS", System.getProperty("os.name"), System.getProperty("os.version"), System.getProperty("os.arch"));
+        System.out.printf("  %-18s : %d cores, %d MB max heap%n", "Hardware", rt.availableProcessors(), rt.maxMemory() / (1024 * 1024));
+        System.out.printf("  %-18s : %d threads, %d queue%n", "Server pool", SERVER_POOL_SIZE, Math.max(SERVER_POOL_SIZE * 4, 256));
     }
 
     private static void printSize(String label, ResponseSample plain, ResponseSample gzip) {
@@ -244,10 +258,10 @@ public final class ServerBenchmark {
         double maxMs = allLatencies[allLatencies.length - 1] / 1_000_000.0;
 
         if (name.endsWith("clients")) {
-            System.out.printf("| %d | %d | %d | %.0f | %.2f | %.2f | %.2f | %.2f | %.2f |%n",
+            System.out.printf("%7d  %,8d  %4d  %,8.0f  %6.2f  %6.2f  %6.2f  %6.2f  %6.2f%n",
                     clients, total, errors.get(), rps, avgMs, p50Ms, p95Ms, p99Ms, maxMs);
         } else {
-            System.out.printf("| %s | %d | %d | %d | %.0f | %.2f | %.2f | %.2f | %.2f | %.2f |%n",
+            System.out.printf("%-54s  %3d  %,8d  %4d  %,8.0f  %6.2f  %6.2f  %6.2f  %6.2f  %6.2f%n",
                     name, clients, total, errors.get(), rps, avgMs, p50Ms, p95Ms, p99Ms, maxMs);
         }
     }

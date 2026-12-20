@@ -26,6 +26,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 /**
  * Manual, duration-based stress test that dynamically scales server pool size,
@@ -39,13 +41,25 @@ import java.util.concurrent.atomic.AtomicLong;
  *   -Dstress.poolSize=<n>    (default: scaled from availableProcessors)
  */
 public final class ServerStressTest {
+    private static final Logger APP_LOGGER = Logger.getLogger("com.Shreyansh.webserver");
     private static final OperatingSystemMXBean BASE_OS_BEAN = ManagementFactory.getOperatingSystemMXBean();
     private static final ThreadMXBean THREAD_BEAN = ManagementFactory.getThreadMXBean();
     private static final List<GarbageCollectorMXBean> GC_BEANS = ManagementFactory.getGarbageCollectorMXBeans();
+    private static final String SCENARIO_HEADER = String.format(
+            "%-37s  %3s  %10s  %4s  %8s  %6s  %6s  %6s  %6s  %6s  %6s  %6s",
+            "Scenario", "Cli", "Reqs", "Err", "RPS", "Avg", "p50", "p95", "p99", "Max", "CPU", "HeapMB");
+    private static final String SCENARIO_RULE = "-".repeat(SCENARIO_HEADER.length());
+    private static final String SWEEP_HEADER = String.format(
+            "%7s  %10s  %4s  %8s  %6s  %6s  %6s  %6s  %6s  %6s  %6s",
+            "Clients", "Reqs", "Err", "RPS", "Avg", "p50", "p95", "p99", "Max", "CPU", "HeapMB");
+    private static final String SWEEP_RULE = "-".repeat(SWEEP_HEADER.length());
 
     private ServerStressTest() {}
 
     public static void main(String[] args) throws Exception {
+        // Silence INFO logs (route mappings, periodic metrics) so terminal tables stay clean.
+        APP_LOGGER.setLevel(Level.WARNING);
+
         StressConfig cfg = StressConfig.fromSystem();
 
         Router router = new Router();
@@ -90,10 +104,10 @@ public final class ServerStressTest {
                         jpgSample.status, jpgSample.bodyLength, jpgSample.bodyLength / 1024.0);
             }
 
-            System.out.printf("%n=== Sustained Endpoint Stress (%d clients, %dms warmup + %dms measure unless noted) ===%n",
+            System.out.printf("%n=== Sustained Endpoint Stress (%d clients, %dms warmup + %dms measure, latencies in ms) ===%n",
                     cfg.endpointClients, cfg.warmupMs, cfg.measureMs);
-            System.out.println("| Scenario | Clients | Total Reqs | Errors | Throughput (req/s) | Avg (ms) | p50 (ms) | p95 (ms) | p99 (ms) | Max (ms) | ProcCPU | HeapUsed MB |");
-            System.out.println("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
+            System.out.println(SCENARIO_HEADER);
+            System.out.println(SCENARIO_RULE);
 
             runDurationScenario(port, "GET /api/status (keep-alive)", getStatusKeepAlive, cfg.endpointClients, cfg.warmupMs, cfg.measureMs, cfg.cores);
             runDurationScenario(port, "GET /api/items (filtered, keep-alive)", getItemsFiltered, cfg.endpointClients, cfg.warmupMs, cfg.measureMs, cfg.cores);
@@ -106,17 +120,17 @@ public final class ServerStressTest {
                 runDurationScenario(port, "GET /pc.jpg (keep-alive)", getPcJpg, cfg.largeAssetClients, jpgWarmup, cfg.measureMs, cfg.cores);
             }
 
-            System.out.printf("%n=== Dynamic Concurrency Sweep: GET /api/items (keep-alive, %dms warmup + %dms measure) ===%n",
+            System.out.printf("%n=== Dynamic Concurrency Sweep: GET /api/items (keep-alive, %dms warmup + %dms measure, ms) ===%n",
                     cfg.warmupMs, cfg.measureMs);
-            System.out.println("| Clients | Total Reqs | Errors | Throughput (req/s) | Avg (ms) | p50 (ms) | p95 (ms) | p99 (ms) | Max (ms) | ProcCPU | HeapUsed MB |");
-            System.out.println("|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
+            System.out.println(SWEEP_HEADER);
+            System.out.println(SWEEP_RULE);
             for (int clients : cfg.concurrencySweep) {
                 runDurationScenario(port, clients + " clients", getItemsFiltered, clients, cfg.warmupMs, cfg.measureMs, cfg.cores);
             }
 
-            System.out.println("\n=== Connection-per-request (TCP accept/close churn) ===");
-            System.out.println("| Scenario | Clients | Total Reqs | Errors | Throughput (req/s) | Avg (ms) | p50 (ms) | p95 (ms) | p99 (ms) | Max (ms) | ProcCPU | HeapUsed MB |");
-            System.out.println("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
+            System.out.println("\n=== Connection-per-request (TCP accept/close churn, latencies in ms) ===");
+            System.out.println(SCENARIO_HEADER);
+            System.out.println(SCENARIO_RULE);
             runCountScenario(port, "GET /api/status (conn/req)", getStatusClose, cfg.connPerReqClients, cfg.connPerReqRequests, cfg.cores);
 
             long overallSec = TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - overallStart);
@@ -128,14 +142,14 @@ public final class ServerStressTest {
             long totalMb = rt.totalMemory() / (1024 * 1024);
 
             System.out.println("\n=== Summary & System Resource Totals ===");
-            System.out.printf("Total stress test wall time: %d s%n", overallSec);
-            System.out.printf("Total GC collections: %d, Total GC time: %d ms%n",
+            System.out.printf("  %-20s : %d s%n", "Wall time", overallSec);
+            System.out.printf("  %-20s : %d collections, %d ms%n", "GC",
                     totalGcCount() - gcCountStart, totalGcTimeMs() - gcTimeStart);
-            System.out.printf("Peak JVM thread count: %d%n", THREAD_BEAN.getPeakThreadCount());
-            System.out.printf("LRUCache: entries=%d, bytes=%d, hits=%d, misses=%d, hitRate=%.2f%%%n",
-                    cache.getSize(), cache.getCurrentBytes(), hits, misses, hitRate);
-            System.out.printf("JVM Heap (end): used=%d MB, committed=%d MB, max=%d MB%n",
-                    usedMb, totalMb, cfg.maxHeapMb);
+            System.out.printf("  %-20s : %d%n", "Peak JVM threads", THREAD_BEAN.getPeakThreadCount());
+            System.out.printf("  %-20s : entries=%d, bytes=%,d, hits=%,d, misses=%,d, hitRate=%.2f%%%n",
+                    "LRUCache", cache.getSize(), cache.getCurrentBytes(), hits, misses, hitRate);
+            System.out.printf("  %-20s : used=%d MB, committed=%d MB, max=%d MB%n",
+                    "JVM Heap (end)", usedMb, totalMb, cfg.maxHeapMb);
         } finally {
             server.stop();
             serverThread.join(5000);
@@ -144,15 +158,14 @@ public final class ServerStressTest {
 
     private static void printEnvironmentAndConfig(StressConfig cfg) {
         System.out.println("=== Server Stress Test Environment & Dynamic Config ===");
-        System.out.printf("Java: %s (%s)%n", System.getProperty("java.version"), System.getProperty("java.vendor"));
-        System.out.printf("OS: %s %s (%s)%n", System.getProperty("os.name"), System.getProperty("os.version"), System.getProperty("os.arch"));
-        System.out.printf("Available processors: %d%n", cfg.cores);
-        System.out.printf("Max heap: %d MB%n", cfg.maxHeapMb);
-        System.out.printf("Server pool size: %d, queue capacity: %d%n", cfg.serverPoolSize, Math.max(cfg.serverPoolSize * 4, 256));
-        System.out.printf("Endpoint clients: %d, Large-asset clients: %d, Conn/req: %d clients x %d reqs%n",
-                cfg.endpointClients, cfg.largeAssetClients, cfg.connPerReqClients, cfg.connPerReqRequests);
-        System.out.printf("Concurrency sweep: %s%n", cfg.concurrencySweep);
-        System.out.printf("Phase timing: warmup=%d ms, measure=%d ms%n", cfg.warmupMs, cfg.measureMs);
+        System.out.printf("  %-20s : %s (%s)%n", "Java", System.getProperty("java.version"), System.getProperty("java.vendor"));
+        System.out.printf("  %-20s : %s %s (%s)%n", "OS", System.getProperty("os.name"), System.getProperty("os.version"), System.getProperty("os.arch"));
+        System.out.printf("  %-20s : %d cores, %d MB max heap%n", "Hardware", cfg.cores, cfg.maxHeapMb);
+        System.out.printf("  %-20s : %d threads, %d queue%n", "Server pool", cfg.serverPoolSize, Math.max(cfg.serverPoolSize * 4, 256));
+        System.out.printf("  %-20s : endpoint=%d, large-asset=%d, conn/req=%d x %,d reqs%n",
+                "Clients", cfg.endpointClients, cfg.largeAssetClients, cfg.connPerReqClients, cfg.connPerReqRequests);
+        System.out.printf("  %-20s : %s%n", "Concurrency sweep", cfg.concurrencySweep);
+        System.out.printf("  %-20s : warmup=%d ms, measure=%d ms%n", "Phase timing", cfg.warmupMs, cfg.measureMs);
     }
 
     private static void runCountScenario(int port, String name, byte[] request, int clients,
@@ -335,10 +348,10 @@ public final class ServerStressTest {
         long usedMb = (rt.totalMemory() - rt.freeMemory()) / (1024 * 1024);
 
         if (name.endsWith("clients")) {
-            System.out.printf("| %d | %,d | %d | %,.0f | %.3f | %.3f | %.3f | %.3f | %.2f | %s | %d |%n",
+            System.out.printf("%7d  %,10d  %4d  %,8.0f  %6.3f  %6.3f  %6.3f  %6.3f  %6.2f  %6s  %6d%n",
                     clients, total, errors, rps, avgMs, p50Ms, p95Ms, p99Ms, maxMs, cpuStr, usedMb);
         } else {
-            System.out.printf("| %s | %d | %,d | %d | %,.0f | %.3f | %.3f | %.3f | %.3f | %.2f | %s | %d |%n",
+            System.out.printf("%-37s  %3d  %,10d  %4d  %,8.0f  %6.3f  %6.3f  %6.3f  %6.3f  %6.2f  %6s  %6d%n",
                     name, clients, total, errors, rps, avgMs, p50Ms, p95Ms, p99Ms, maxMs, cpuStr, usedMb);
         }
         System.out.flush();
