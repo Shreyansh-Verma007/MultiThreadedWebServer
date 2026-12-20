@@ -12,6 +12,8 @@ public enum HttpStatus {
 
     METHOD_NOT_ALLOWED(405, "Method Not Allowed"),
 
+    REQUEST_TIMEOUT(408, "Request Timeout"),
+
     PAYLOAD_TOO_LARGE(413, "Payload Too Large"),
 
     URI_TOO_LONG(414, "URI Too Long"),

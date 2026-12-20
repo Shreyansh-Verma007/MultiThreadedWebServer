@@ -108,9 +108,10 @@ final class JsonUtil {
                 }
                 i = value.nextIndex;
             } else {
-                // Skip non-string primitive value until next top-level comma
-                while (i < end && trimmed.charAt(i) != ',') {
-                    i++;
+                // Skip non-string value while tracking nested structures and quoted strings
+                i = skipValue(trimmed, i, end);
+                if (i < 0) {
+                    return null;
                 }
             }
             i = skipWhitespace(trimmed, i, end);
@@ -121,6 +122,38 @@ final class JsonUtil {
             }
         }
         return null;
+    }
+
+    private static int skipValue(String s, int i, int end) {
+        int depth = 0;
+        boolean inString = false;
+        while (i < end) {
+            char c = s.charAt(i);
+            if (inString) {
+                if (c == '\\') {
+                    i += 2;
+                    continue;
+                }
+                if (c == '"') {
+                    inString = false;
+                }
+            } else {
+                if (c == '"') {
+                    inString = true;
+                } else if (c == '{' || c == '[') {
+                    depth++;
+                } else if (c == '}' || c == ']') {
+                    if (depth == 0) {
+                        return i;
+                    }
+                    depth--;
+                } else if (c == ',' && depth == 0) {
+                    return i;
+                }
+            }
+            i++;
+        }
+        return inString || depth != 0 ? -1 : i;
     }
 
     private static int skipWhitespace(String s, int i, int end) {

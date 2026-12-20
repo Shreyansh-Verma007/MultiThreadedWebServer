@@ -12,7 +12,8 @@ public class HttpParser {
     // Safety limits
     private static final int MAX_LINE_LENGTH = 8192;       // 8 KB max per header line (same as Apache/Nginx)
     private static final int MAX_HEADER_COUNT = 100;       // Max headers per request
-    private static final int MAX_BODY_SIZE = 10_485_760;   // 10 MB max body size
+    private static final int MAX_BODY_SIZE = 10_485_760;   // 10 MiB max body size
+    private static final long MAX_REQUEST_READ_NANOS = 15_000_000_000L; // 15 s total deadline against slow-drip clients
 
     private HttpParser() {}
 
@@ -43,7 +44,8 @@ public class HttpParser {
         Map<String, String> headers = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
         String body = "";
 
-        String firstLine = readLine(in, HttpStatus.URI_TOO_LONG);
+        long deadlineNanos = System.nanoTime() + MAX_REQUEST_READ_NANOS;
+        String firstLine = readLine(in, HttpStatus.URI_TOO_LONG, deadlineNanos);
 
         if (firstLine == null || firstLine.trim().isEmpty()) {
             return null;
@@ -63,11 +65,14 @@ public class HttpParser {
 
         path = line1[1];
         version = line1[2];
+        if (!"HTTP/1.1".equals(version) && !"HTTP/1.0".equals(version)) {
+            throw new HttpParseException(HttpStatus.BAD_REQUEST, "Unsupported HTTP version: " + version);
+        }
 
         // Parse headers with case-insensitive keys and count/duplicate validation
         String line2;
         int headerCount = 0;
-        while ((line2 = readLine(in, HttpStatus.REQUEST_HEADER_FIELDS_TOO_LARGE)) != null && !line2.isEmpty()) {
+        while ((line2 = readLine(in, HttpStatus.REQUEST_HEADER_FIELDS_TOO_LARGE, deadlineNanos)) != null && !line2.isEmpty()) {
             if (++headerCount > MAX_HEADER_COUNT) {
                 throw new HttpParseException(HttpStatus.REQUEST_HEADER_FIELDS_TOO_LARGE, "Too many headers");
             }
@@ -75,15 +80,22 @@ public class HttpParser {
             if (parts.length != 2) {
                 throw new HttpParseException(HttpStatus.BAD_REQUEST, "Malformed header line");
             }
-            String name = parts[0].trim();
-            String value = parts[1].trim();
-            if (name.isEmpty()) {
-                throw new HttpParseException(HttpStatus.BAD_REQUEST, "Empty header name");
+            String rawName = parts[0];
+            if (rawName.isEmpty() || !rawName.equals(rawName.trim())) {
+                throw new HttpParseException(HttpStatus.BAD_REQUEST, "Invalid header name");
             }
+            String name = rawName;
+            String value = parts[1].trim();
             if (name.equalsIgnoreCase("Content-Length") && headers.containsKey("Content-Length")) {
                 throw new HttpParseException(HttpStatus.BAD_REQUEST, "Duplicate Content-Length header");
             }
-            headers.put(name, value);
+            String existing = headers.get(name);
+            if (existing != null) {
+                String separator = name.equalsIgnoreCase("Cookie") ? "; " : ", ";
+                headers.put(name, existing + separator + value);
+            } else {
+                headers.put(name, value);
+            }
         }
 
         if (headers.containsKey("Transfer-Encoding")) {
@@ -95,15 +107,15 @@ public class HttpParser {
 
         // Parse body with bounds and truncation validation
         if (headers.containsKey("Content-Length")) {
-            int length;
-            try {
-                length = Integer.parseInt(headers.get("Content-Length").trim());
-            } catch (NumberFormatException e) {
+            String rawLength = headers.get("Content-Length").trim();
+            if (!isAsciiDigits(rawLength)) {
                 throw new HttpParseException(HttpStatus.BAD_REQUEST, "Invalid Content-Length header");
             }
-
-            if (length < 0) {
-                throw new HttpParseException(HttpStatus.BAD_REQUEST, "Negative Content-Length header");
+            int length;
+            try {
+                length = Integer.parseInt(rawLength);
+            } catch (NumberFormatException e) {
+                throw new HttpParseException(HttpStatus.PAYLOAD_TOO_LARGE, "Content-Length exceeds limit of " + MAX_BODY_SIZE + " bytes");
             }
 
             if (length > MAX_BODY_SIZE) {
@@ -113,6 +125,9 @@ public class HttpParser {
             byte[] bodyBytes = new byte[length];
             int bytesRead = 0;
             while (bytesRead < length) {
+                if (System.nanoTime() > deadlineNanos) {
+                    throw new HttpParseException(HttpStatus.REQUEST_TIMEOUT, "Request body read timed out");
+                }
                 int read = in.read(bodyBytes, bytesRead, length - bytesRead);
                 if (read == -1) {
                     throw new HttpParseException(HttpStatus.BAD_REQUEST, "Truncated request body");
@@ -122,13 +137,33 @@ public class HttpParser {
             body = new String(bodyBytes, StandardCharsets.ISO_8859_1);
         }
 
-        return new HttpRequest(httpMethod, path, version, headers, body, clientIp);
+        try {
+            return new HttpRequest(httpMethod, path, version, headers, body, clientIp);
+        } catch (IllegalArgumentException e) {
+            throw new HttpParseException(HttpStatus.BAD_REQUEST, "Malformed request target: " + e.getMessage());
+        }
     }
 
-    private static String readLine(InputStream in, HttpStatus tooLongStatus) throws IOException {
+    private static boolean isAsciiDigits(String value) {
+        if (value.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c < '0' || c > '9') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static String readLine(InputStream in, HttpStatus tooLongStatus, long deadlineNanos) throws IOException {
         StringBuilder sb = new StringBuilder();
         int c;
         while ((c = in.read()) != -1) {
+            if (System.nanoTime() > deadlineNanos) {
+                throw new HttpParseException(HttpStatus.REQUEST_TIMEOUT, "Request read timed out");
+            }
             if (c == '\r') {
                 int next = in.read();
                 if (next == '\n') {

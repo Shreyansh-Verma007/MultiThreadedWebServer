@@ -13,22 +13,23 @@ public class RateLimiter implements Filter {
     private final LongAdder allowedCount = new LongAdder();
     private final LongAdder rejectedCount = new LongAdder();
     private final int maxRequestsPerSecond; // maxRequestsPerSecond: Maximum requests allowed per IP per window (default: 100)
-    private final long windowMillis; // windowMillis: Window duration in milliseconds (default: 1000)
+    private final long windowNanos; // window duration in nanoseconds (monotonic clock)
     private final int gcThreshold; // gcThreshold Maximum tracked IPs before triggering stale bucket cleanup (default: 10000)
-    private final long gcStalenessMillis; // gcStalenessMillis Buckets older than this are evicted during GC (default: 60000)
-    private final long gcCooldownMillis;
+    private final long gcStalenessNanos; // Buckets older than this are evicted during GC
+    private final long gcCooldownNanos;
     private final AtomicBoolean gcInProgress = new AtomicBoolean(false);
-    private volatile long lastGcTime = 0L;
+    private volatile long lastGcTimeNanos;
 
     public RateLimiter(int maxRequestsPerSecond, long windowMillis, int gcThreshold, long gcStalenessMillis) {
         if (maxRequestsPerSecond <= 0 || windowMillis <= 0 || gcThreshold <= 0 || gcStalenessMillis <= 0) {
             throw new IllegalArgumentException("RateLimiter parameters must be positive");
         }
         this.maxRequestsPerSecond = maxRequestsPerSecond;
-        this.windowMillis = windowMillis;
+        this.windowNanos = windowMillis * 1_000_000L;
         this.gcThreshold = gcThreshold;
-        this.gcStalenessMillis = gcStalenessMillis;
-        this.gcCooldownMillis = Math.min(1000L, gcStalenessMillis);
+        this.gcStalenessNanos = gcStalenessMillis * 1_000_000L;
+        this.gcCooldownNanos = Math.min(1000L, gcStalenessMillis) * 1_000_000L;
+        this.lastGcTimeNanos = System.nanoTime() - this.gcCooldownNanos;
     }
 
     public RateLimiter() {
@@ -46,15 +47,15 @@ public class RateLimiter implements Filter {
 
     @Override
     public boolean filter(HttpRequest request, HttpResponse response) {
-        long now = System.currentTimeMillis();
+        long now = System.nanoTime();
 
         // Memory protection: run stale bucket cleanup at most once per cooldown on a single thread
         if (ipBuckets.size() >= gcThreshold
-                && now - lastGcTime >= gcCooldownMillis
+                && now - lastGcTimeNanos >= gcCooldownNanos
                 && gcInProgress.compareAndSet(false, true)) {
             try {
-                lastGcTime = now;
-                ipBuckets.entrySet().removeIf(e -> now - e.getValue().lastReset > gcStalenessMillis);
+                lastGcTimeNanos = now;
+                ipBuckets.entrySet().removeIf(e -> now - e.getValue().lastReset > gcStalenessNanos);
             } finally {
                 gcInProgress.set(false);
             }
@@ -75,14 +76,14 @@ public class RateLimiter implements Filter {
         long retryAfterSeconds;
         // Per-bucket lock: check/reset window and increment atomically
         synchronized (bucket) {
-            long currentTime = System.currentTimeMillis();
-            if (currentTime - bucket.lastReset >= windowMillis) {
+            long currentTime = System.nanoTime();
+            if (currentTime - bucket.lastReset >= windowNanos) {
                 bucket.count = 0;
                 bucket.lastReset = currentTime;
             }
             current = ++bucket.count;
-            long remainingMillis = Math.max(1L, windowMillis - (currentTime - bucket.lastReset));
-            retryAfterSeconds = Math.max(1L, (remainingMillis + 999L) / 1000L);
+            long remainingNanos = Math.max(1L, windowNanos - (currentTime - bucket.lastReset));
+            retryAfterSeconds = Math.max(1L, (remainingNanos + 999_999_999L) / 1_000_000_000L);
         }
 
         response.addHeaders("X-RateLimit-Limit", String.valueOf(maxRequestsPerSecond));

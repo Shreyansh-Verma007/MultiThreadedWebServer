@@ -24,6 +24,8 @@ import java.util.stream.Collectors;
 @RequestMapping("/api/items")
 public class DemoItemController {
     private static final String DEFAULT_CATEGORY = "general";
+    private static final int MAX_ITEMS = 1000;
+    private static final int MAX_FIELD_LENGTH = 200;
 
     private final ConcurrentHashMap<Integer, Item> items = new ConcurrentHashMap<>();
     private final AtomicInteger nextId = new AtomicInteger(1);
@@ -85,13 +87,21 @@ public class DemoItemController {
 
     @PostMapping("")
     public HttpResponse createItem(HttpRequest request) {
+        if (items.size() >= MAX_ITEMS) {
+            return JsonUtil.error(HttpStatus.SERVICE_UNAVAILABLE, "Demo item store is full");
+        }
         String body = JsonUtil.readUtf8Body(request);
         String name = JsonUtil.extractStringField(body, "name");
         if (name == null || name.isBlank()) {
             return JsonUtil.error(HttpStatus.BAD_REQUEST, "Field 'name' is required");
         }
         String category = JsonUtil.extractStringField(body, "category");
-        Item created = seed(name.trim(), (category == null || category.isBlank()) ? DEFAULT_CATEGORY : category.trim());
+        String resolvedName = name.trim();
+        String resolvedCategory = (category == null || category.isBlank()) ? DEFAULT_CATEGORY : category.trim();
+        if (resolvedName.length() > MAX_FIELD_LENGTH || resolvedCategory.length() > MAX_FIELD_LENGTH) {
+            return JsonUtil.error(HttpStatus.BAD_REQUEST, "Fields must not exceed " + MAX_FIELD_LENGTH + " characters");
+        }
+        Item created = seed(resolvedName, resolvedCategory);
 
         HttpResponse response = JsonUtil.json(HttpStatus.CREATED, created.toJson());
         response.addHeaders("Location", "/api/items/" + created.id());
@@ -110,9 +120,13 @@ public class DemoItemController {
             return JsonUtil.error(HttpStatus.BAD_REQUEST, "Field 'name' is required");
         }
         String category = JsonUtil.extractStringField(body, "category");
+        String resolvedName = name.trim();
         String resolvedCategory = (category == null || category.isBlank()) ? DEFAULT_CATEGORY : category.trim();
+        if (resolvedName.length() > MAX_FIELD_LENGTH || resolvedCategory.length() > MAX_FIELD_LENGTH) {
+            return JsonUtil.error(HttpStatus.BAD_REQUEST, "Fields must not exceed " + MAX_FIELD_LENGTH + " characters");
+        }
 
-        Item updated = items.computeIfPresent(id, (key, existing) -> new Item(key, name.trim(), resolvedCategory));
+        Item updated = items.computeIfPresent(id, (key, existing) -> new Item(key, resolvedName, resolvedCategory));
         if (updated == null) {
             return JsonUtil.error(HttpStatus.NOT_FOUND, "Item not found");
         }
@@ -133,6 +147,10 @@ public class DemoItemController {
         }
         if ((name != null && name.isBlank()) || (category != null && category.isBlank())) {
             return JsonUtil.error(HttpStatus.BAD_REQUEST, "Updated fields must not be blank");
+        }
+        if ((name != null && name.trim().length() > MAX_FIELD_LENGTH)
+                || (category != null && category.trim().length() > MAX_FIELD_LENGTH)) {
+            return JsonUtil.error(HttpStatus.BAD_REQUEST, "Fields must not exceed " + MAX_FIELD_LENGTH + " characters");
         }
 
         Item updated = items.computeIfPresent(id, (key, existing) -> new Item(

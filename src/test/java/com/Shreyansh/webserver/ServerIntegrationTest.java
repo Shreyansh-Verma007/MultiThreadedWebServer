@@ -251,6 +251,12 @@ public class ServerIntegrationTest {
         second.setRequestProperty("If-None-Match", etag);
         assertEquals(304, second.getResponseCode());
         second.disconnect();
+
+        HttpURLConnection weak = (HttpURLConnection) url.openConnection();
+        weak.setRequestMethod("GET");
+        weak.setRequestProperty("If-None-Match", "W/" + etag);
+        assertEquals(304, weak.getResponseCode());
+        weak.disconnect();
     }
 
     @Test
@@ -384,6 +390,20 @@ public class ServerIntegrationTest {
             String decompressed = new String(gzip.readAllBytes(), StandardCharsets.UTF_8);
             assertTrue(decompressed.contains("x".repeat(400)));
         }
+
+        HttpURLConnection qZero = (HttpURLConnection) URI.create("http://localhost:" + port + "/api/inspect").toURL().openConnection();
+        qZero.setRequestMethod("POST");
+        qZero.setDoOutput(true);
+        qZero.setRequestProperty("Content-Type", "application/json");
+        qZero.setRequestProperty("Content-Length", String.valueOf(bytes.length));
+        qZero.setRequestProperty("Accept-Encoding", "gzip;q=0");
+        try (OutputStream out = qZero.getOutputStream()) {
+            out.write(bytes);
+            out.flush();
+        }
+        assertEquals(200, qZero.getResponseCode());
+        assertNull(qZero.getHeaderField("Content-Encoding"), "gzip;q=0 must disable compression");
+        qZero.disconnect();
     }
 
     @Test

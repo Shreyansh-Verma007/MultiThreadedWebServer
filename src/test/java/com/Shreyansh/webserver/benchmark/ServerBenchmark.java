@@ -27,7 +27,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * Not annotated with @Test so it does not run during CI unit tests.
  */
 public final class ServerBenchmark {
-    private static final int WARMUP_PER_SCENARIO = 400;
+    private static final int WARMUP_PER_SCENARIO = 2000;
     private static final int SERVER_POOL_SIZE = 100;
 
     private ServerBenchmark() {}
@@ -74,27 +74,31 @@ public final class ServerBenchmark {
             System.out.println("| Scenario | Clients | Requests | Errors | Throughput (req/s) | Avg (ms) | p50 (ms) | p95 (ms) | p99 (ms) | Max (ms) |");
             System.out.println("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
 
-            runScenario(port, "GET /api/status (conn/req)", getStatusClose, 8, 250, false);
-            runScenario(port, "GET /api/status (keep-alive)", getStatusKeepAlive, 8, 500, true);
-            runScenario(port, "GET /api/items?category=networking&q=http (keep-alive)", getItemsFiltered, 8, 500, true);
-            runScenario(port, "GET /index.html (LRU hit, keep-alive)", getIndexPlain, 8, 500, true);
-            runScenario(port, "GET /index.html (gzip, keep-alive)", getIndexGzip, 8, 500, true);
-            runScenario(port, "POST /api/inspect (plain, keep-alive)", postInspectPlain, 8, 500, true);
-            runScenario(port, "POST /api/inspect (gzip, keep-alive)", postInspectGzip, 8, 500, true);
+            runScenario(port, "GET /api/status (conn/req)", getStatusClose, 8, 2000, false);
+            runScenario(port, "GET /api/status (keep-alive)", getStatusKeepAlive, 8, 4000, true);
+            runScenario(port, "GET /api/items?category=networking&q=http (keep-alive)", getItemsFiltered, 8, 4000, true);
+            runScenario(port, "GET /index.html (LRU hit, keep-alive)", getIndexPlain, 8, 4000, true);
+            runScenario(port, "GET /index.html (gzip, keep-alive)", getIndexGzip, 8, 4000, true);
+            runScenario(port, "POST /api/inspect (plain, keep-alive)", postInspectPlain, 8, 4000, true);
+            runScenario(port, "POST /api/inspect (gzip, keep-alive)", postInspectGzip, 8, 4000, true);
 
             System.out.println("\n=== Concurrency Sweep: GET /api/items (keep-alive, 4000 total reqs) ===");
             System.out.println("| Clients | Requests | Errors | Throughput (req/s) | Avg (ms) | p50 (ms) | p95 (ms) | p99 (ms) | Max (ms) |");
             System.out.println("|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
             for (int clients : new int[]{1, 8, 32, 64}) {
-                int perClient = 4000 / clients;
-                runScenario(port, clients + " clients", getItemsFiltered, clients, perClient, true);
+                runScenario(port, clients + " clients", getItemsFiltered, clients, 4000, true);
             }
 
             long hits = cache.getHits();
             long misses = cache.getMisses();
             double hitRate = (hits + misses) == 0 ? 0.0 : (hits * 100.0) / (hits + misses);
+            Runtime rt = Runtime.getRuntime();
+            long usedMb = (rt.totalMemory() - rt.freeMemory()) / (1024 * 1024);
+            long totalMb = rt.totalMemory() / (1024 * 1024);
             System.out.printf("%n=== LRUCache Stats ===%nEntries: %d, Bytes: %d, Hits: %d, Misses: %d, Hit rate: %.2f%%%n",
                     cache.getSize(), cache.getCurrentBytes(), hits, misses, hitRate);
+            System.out.printf("=== JVM Memory (end of run) ===%nUsed heap: %d MB, Committed heap: %d MB%n",
+                    usedMb, totalMb);
         } finally {
             server.stop();
             serverThread.join(5000);
@@ -117,7 +121,7 @@ public final class ServerBenchmark {
                 label, plain.bodyLength, plain.status, gzip.bodyLength, gzip.status, saved);
     }
 
-    private static void runScenario(int port, String name, byte[] request, int clients, int reqsPerClient, boolean keepAlive) throws Exception {
+    private static void runScenario(int port, String name, byte[] request, int clients, int totalRequests, boolean keepAlive) throws Exception {
         // Warmup
         if (keepAlive) {
             Socket socket = new Socket("127.0.0.1", port);
@@ -147,7 +151,9 @@ public final class ServerBenchmark {
             }
         }
 
-        int total = clients * reqsPerClient;
+        int basePerClient = totalRequests / clients;
+        int remainder = totalRequests % clients;
+        int total = totalRequests;
         long[] allLatencies = new long[total];
         AtomicInteger errors = new AtomicInteger();
         ExecutorService pool = Executors.newFixedThreadPool(clients);
@@ -156,9 +162,11 @@ public final class ServerBenchmark {
 
         List<long[]> perClientLatencies = new ArrayList<>(clients);
         for (int c = 0; c < clients; c++) {
+            int reqsPerClient = basePerClient + (c < remainder ? 1 : 0);
             long[] bucket = new long[reqsPerClient];
             perClientLatencies.add(bucket);
             pool.submit(() -> {
+                int completed = 0;
                 try {
                     startGate.await();
                     if (keepAlive) {
@@ -180,6 +188,7 @@ public final class ServerBenchmark {
                                 long t0 = System.nanoTime();
                                 ResponseSample sample = sendAndRead(out, in, request);
                                 bucket[i] = System.nanoTime() - t0;
+                                completed++;
                                 onConn++;
                                 if (sample.status != 200) {
                                     errors.incrementAndGet();
@@ -193,13 +202,17 @@ public final class ServerBenchmark {
                             long t0 = System.nanoTime();
                             ResponseSample sample = singleRequest(port, request);
                             bucket[i] = System.nanoTime() - t0;
+                            completed++;
                             if (sample.status != 200) {
                                 errors.incrementAndGet();
                             }
                         }
                     }
                 } catch (Exception e) {
-                    errors.incrementAndGet();
+                    int remaining = Math.max(1, reqsPerClient - completed);
+                    errors.addAndGet(remaining);
+                    System.err.printf("Benchmark client error in '%s' (%d skipped): %s%n",
+                            name, remaining, e.getMessage());
                 } finally {
                     doneGate.countDown();
                 }
@@ -319,7 +332,10 @@ public final class ServerBenchmark {
         int c;
         while ((c = in.read()) != -1) {
             if (c == '\r') {
-                in.read(); // '\n'
+                int next = in.read();
+                if (next != '\n') {
+                    throw new IOException("Expected LF after CR in response");
+                }
                 break;
             }
             if (c == '\n') {

@@ -229,4 +229,69 @@ public class CoreComponentsTest {
         gzipResp.compressGzip();
         assertEquals("gzip", gzipResp.getHeaders().get("Content-Encoding"));
     }
+
+    @Test
+    public void testMalformedPercentEncodingAndHeaderValidation() {
+        String badQuery = "GET /api/items?q=%ZZ HTTP/1.1\r\nHost: localhost\r\n\r\n";
+        HttpParser.HttpParseException qEx = assertThrows(HttpParser.HttpParseException.class, () ->
+                HttpParser.parseRequest(new ByteArrayInputStream(badQuery.getBytes(StandardCharsets.ISO_8859_1)), "127.0.0.1"));
+        assertEquals(HttpStatus.BAD_REQUEST, qEx.getStatus());
+
+        String badHeaderName = "GET /test HTTP/1.1\r\nHost : localhost\r\n\r\n";
+        HttpParser.HttpParseException hEx = assertThrows(HttpParser.HttpParseException.class, () ->
+                HttpParser.parseRequest(new ByteArrayInputStream(badHeaderName.getBytes(StandardCharsets.ISO_8859_1)), "127.0.0.1"));
+        assertEquals(HttpStatus.BAD_REQUEST, hEx.getStatus());
+
+        String plusLength = "POST /test HTTP/1.1\r\nContent-Length: +5\r\n\r\nhello";
+        HttpParser.HttpParseException clEx = assertThrows(HttpParser.HttpParseException.class, () ->
+                HttpParser.parseRequest(new ByteArrayInputStream(plusLength.getBytes(StandardCharsets.ISO_8859_1)), "127.0.0.1"));
+        assertEquals(HttpStatus.BAD_REQUEST, clEx.getStatus());
+
+        String badVersion = "GET /test HTTP/9.9\r\nHost: localhost\r\n\r\n";
+        HttpParser.HttpParseException vEx = assertThrows(HttpParser.HttpParseException.class, () ->
+                HttpParser.parseRequest(new ByteArrayInputStream(badVersion.getBytes(StandardCharsets.ISO_8859_1)), "127.0.0.1"));
+        assertEquals(HttpStatus.BAD_REQUEST, vEx.getStatus());
+    }
+
+    @Test
+    public void testRouterHandlesMalformedPathEncodingAndPreservesPlus() {
+        Router router = new Router();
+        router.addRoute(HttpMethod.GET, "/tags/{tag}", req -> {
+            HttpResponse r = new HttpResponse();
+            r.setBody(req.getPathParam("tag"));
+            return r;
+        });
+
+        HttpRequest bad = new HttpRequest(HttpMethod.GET, "/tags/%ZZ", "HTTP/1.1", Collections.emptyMap(), "", "127.0.0.1");
+        assertEquals(HttpStatus.BAD_REQUEST, router.route(bad).getStatus());
+
+        HttpRequest plus = new HttpRequest(HttpMethod.GET, "/tags/c++", "HTTP/1.1", Collections.emptyMap(), "", "127.0.0.1");
+        assertEquals(HttpStatus.OK, router.route(plus).getStatus());
+        assertEquals("c++", plus.getPathParam("tag"));
+    }
+
+    @Test
+    public void testDuplicateHeaderFoldingAndServerMetrics3xx() throws Exception {
+        String raw = "GET /test HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: br\r\nAccept-Encoding: gzip\r\nCookie: a=1\r\nCookie: b=2\r\n\r\n";
+        HttpRequest req = HttpParser.parseRequest(
+                new ByteArrayInputStream(raw.getBytes(StandardCharsets.ISO_8859_1)), "127.0.0.1");
+        assertNotNull(req);
+        assertEquals("br, gzip", req.getHeaders().get("Accept-Encoding"));
+        assertEquals("a=1; b=2", req.getHeaders().get("Cookie"));
+
+        com.Shreyansh.webserver.core.ServerMetrics metrics = new com.Shreyansh.webserver.core.ServerMetrics();
+        metrics.onRequestStart();
+        metrics.onRequestEnd(304, 1_000_000L);
+        assertEquals(1L, metrics.getTotalRequests());
+        assertEquals(1L, metrics.getStatus3xx());
+    }
+
+    @Test
+    public void testOversizedReplacementPreservesExistingCacheEntry() {
+        LRUCache cache = new LRUCache(4, 10);
+        cache.put("/a", new byte[6], "text/plain");
+        cache.put("/a", new byte[20], "text/plain");
+        assertNotNull(cache.get("/a"));
+        assertEquals(6L, cache.getCurrentBytes());
+    }
 }

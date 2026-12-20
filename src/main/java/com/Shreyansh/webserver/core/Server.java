@@ -27,6 +27,7 @@ public class Server {
 
     private final int port;
     private final ThreadPoolExecutor executor;
+    private final ThreadPoolExecutor rejectionExecutor;
     private volatile boolean isRunning;
     private final Router router;
     private final FilterChain filterChain;
@@ -53,6 +54,22 @@ public class Server {
                 0L, TimeUnit.MILLISECONDS,
                 new ArrayBlockingQueue<>(queueCapacity),
                 new ThreadPoolExecutor.AbortPolicy()
+        );
+        this.rejectionExecutor = new ThreadPoolExecutor(
+                1,
+                2,
+                30L, TimeUnit.SECONDS,
+                new ArrayBlockingQueue<>(64),
+                r -> {
+                    Thread t = new Thread(r, "server-rejection-worker");
+                    t.setDaemon(true);
+                    return t;
+                },
+                (r, ex) -> {
+                    if (r instanceof RejectionTask task) {
+                        closeQuietly(task.client);
+                    }
+                }
         );
         this.router = Objects.requireNonNull(router, "router must not be null");
         this.filterChain = Objects.requireNonNull(filterChain, "filterChain must not be null");
@@ -88,12 +105,13 @@ public class Server {
                 try {
                     Socket client = serverSocket.accept();
                     client.setSoTimeout(5000);
-                    RequestProcessor processor = new RequestProcessor(client, this.router, this.filterChain, this.fileHandler, this.metrics);
+                    RequestProcessor processor = new RequestProcessor(
+                            client, this.router, this.filterChain, this.fileHandler, this.metrics, () -> !this.isRunning);
                     try {
                         executor.execute(processor);
                     } catch (RejectedExecutionException rejected) {
                         metrics.incrementRejected();
-                        sendServiceUnavailableAndClose(client);
+                        rejectionExecutor.execute(new RejectionTask(client));
                     }
                 } catch (IOException e) {
                     // accept() throws when serverSocket is closed during shutdown — expected
@@ -111,8 +129,32 @@ public class Server {
         }
     }
 
-    private void sendServiceUnavailableAndClose(Socket client) {
+    private static final class RejectionTask implements Runnable {
+        private final Socket client;
+
+        RejectionTask(Socket client) {
+            this.client = client;
+        }
+
+        @Override
+        public void run() {
+            sendServiceUnavailableAndClose(client);
+        }
+    }
+
+    private static void closeQuietly(Socket client) {
+        try {
+            if (client != null && !client.isClosed()) {
+                client.close();
+            }
+        } catch (IOException e) {
+            LOGGER.log(Level.FINE, "Failed closing rejected client socket", e);
+        }
+    }
+
+    private static void sendServiceUnavailableAndClose(Socket client) {
         try (Socket socket = client) {
+            socket.setSoTimeout(1000);
             HttpResponse response = new HttpResponse();
             response.setStatus(HttpStatus.SERVICE_UNAVAILABLE);
             response.addHeaders("Content-Type", "application/json");
@@ -167,7 +209,7 @@ public class Server {
 
             LOGGER.info(String.format(
                     "[METRICS] Pool[active=%d/%d, queue=%d, completed=%d, rejected503=%d] | "
-                            + "Req[total=%d, active=%d, rps=%.1f, avgMs=%.2f, maxMs=%.2f, 2xx=%d, 4xx=%d, 5xx=%d] | "
+                            + "Req[total=%d, active=%d, rps=%.1f, avgMs=%.2f, maxMs=%.2f, 2xx=%d, 3xx=%d, 4xx=%d, 5xx=%d] | "
                             + "Cache[entries=%d, bytes=%d, hitRate=%.1f%%]%s | JVM[heap=%d/%dMB, threads=%d]",
                     executor.getActiveCount(),
                     executor.getPoolSize(),
@@ -180,6 +222,7 @@ public class Server {
                     metrics.getAverageLatencyMs(),
                     metrics.getMaxLatencyMs(),
                     metrics.getStatus2xx(),
+                    metrics.getStatus3xx(),
                     metrics.getStatus4xx(),
                     metrics.getStatus5xx(),
                     cache.getSize(),
@@ -199,6 +242,7 @@ public class Server {
         if (observerExecutor != null) {
             observerExecutor.shutdownNow();
         }
+        rejectionExecutor.shutdownNow();
         int inFlight = metrics.getActiveRequests();
         if (inFlight > 0) {
             LOGGER.info("Draining " + inFlight + " active request(s) before shutdown...");

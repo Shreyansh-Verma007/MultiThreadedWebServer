@@ -33,6 +33,7 @@ public class RouteScanner {
             }
 
             if ("jar".equals(url.getProtocol())) {
+                String prefix = path.endsWith("/") ? path : path + "/";
                 JarURLConnection connection = (JarURLConnection) url.openConnection();
                 connection.setUseCaches(false);
                 try (JarFile jarFile = connection.getJarFile()) {
@@ -40,7 +41,7 @@ public class RouteScanner {
                     while (entries.hasMoreElements()) {
                         JarEntry entry = entries.nextElement();
                         String entryName = entry.getName();
-                        if (entryName.startsWith(path) && entryName.endsWith(".class")) {
+                        if (entryName.startsWith(prefix) && entryName.endsWith(".class")) {
                             String className = entryName.substring(0, entryName.length() - 6).replace('/', '.');
                             processClass(className, loader);
                         }
@@ -54,6 +55,8 @@ public class RouteScanner {
                     scanDirectory(directory, basePackage, loader);
                 }
             }
+        } catch (IllegalArgumentException e) {
+            throw e;
         } catch (Exception e) {
             LOGGER.log(Level.WARNING, "Scan failed", e);
         }
@@ -80,7 +83,10 @@ public class RouteScanner {
                 Object controller = clas.getDeclaredConstructor().newInstance();
                 router.registerController(controller);
             }
-        } catch (Exception e) {
+        } catch (IllegalArgumentException e) {
+            // Fail fast on duplicate routes, conflicting path variables, or invalid controller signatures
+            throw e;
+        } catch (ReflectiveOperationException | LinkageError e) {
             LOGGER.log(Level.WARNING, "Skipping class " + className, e);
         }
     }

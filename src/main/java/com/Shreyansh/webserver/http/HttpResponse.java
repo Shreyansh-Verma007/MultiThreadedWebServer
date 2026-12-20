@@ -4,12 +4,18 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.Collections;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.zip.GZIPOutputStream;
 
 public class HttpResponse {
+    private static volatile long cachedDateEpochSecond = -1L;
+    private static volatile String cachedDateHeader = "";
+
     private HttpStatus httpStatus;
     private final Map<String, String> headers;
     private byte[] body;
@@ -69,21 +75,32 @@ public class HttpResponse {
             return;
         }
         String contentType = headers.getOrDefault("Content-Type", "");
-        if (!isCompressible(contentType)) {
-            return;
+        byte[] compressed = tryGzip(body, contentType);
+        if (compressed != null) {
+            this.body = compressed;
+            this.headers.put("Content-Encoding", "gzip");
+            this.headers.put("Vary", "Accept-Encoding");
+            this.headers.put("Content-Length", String.valueOf(compressed.length));
+        }
+    }
+
+    /**
+     * Compresses {@code raw} with gzip when it is at least 256 bytes, has a compressible MIME type,
+     * and the compressed output is strictly smaller. Returns {@code null} otherwise.
+     */
+    public static byte[] tryGzip(byte[] raw, String contentType) {
+        if (raw == null || raw.length < 256 || contentType == null || !isCompressible(contentType)) {
+            return null;
         }
         try (ByteArrayOutputStream baos = new ByteArrayOutputStream();
              GZIPOutputStream gzip = new GZIPOutputStream(baos)) {
-            gzip.write(body);
+            gzip.write(raw);
             gzip.finish();
             byte[] compressed = baos.toByteArray();
-            if (compressed.length < body.length) {
-                this.body = compressed;
-                this.headers.put("Content-Encoding", "gzip");
-                this.headers.put("Vary", "Accept-Encoding");
-                this.headers.put("Content-Length", String.valueOf(compressed.length));
-            }
-        } catch (IOException ignored) {} // fall back to uncompressed body
+            return compressed.length < raw.length ? compressed : null;
+        } catch (IOException ignored) {
+            return null;
+        }
     }
 
     private static boolean isCompressible(String contentType) {
@@ -104,11 +121,18 @@ public class HttpResponse {
         head.append("HTTP/1.1 ").append(httpStatus.getCode()).append(' ').append(httpStatus.getMessage()).append("\r\n");
 
         boolean hasConnection = false;
+        boolean hasDate = false;
         for (Map.Entry<String, String> entry : headers.entrySet()) {
-            if (entry.getKey().equalsIgnoreCase("Connection")) {
+            String key = entry.getKey();
+            if (key.equalsIgnoreCase("Connection")) {
                 hasConnection = true;
+            } else if (key.equalsIgnoreCase("Date")) {
+                hasDate = true;
             }
-            head.append(entry.getKey()).append(": ").append(entry.getValue()).append("\r\n");
+            head.append(key).append(": ").append(entry.getValue()).append("\r\n");
+        }
+        if (!hasDate) {
+            head.append("Date: ").append(currentHttpDate()).append("\r\n");
         }
         if (!hasConnection) {
             head.append("Connection: close\r\n");
@@ -120,5 +144,15 @@ public class HttpResponse {
             out.write(body);
         }
         out.flush();
+    }
+
+    private static String currentHttpDate() {
+        long nowSec = System.currentTimeMillis() / 1000L;
+        if (nowSec != cachedDateEpochSecond) {
+            cachedDateHeader = DateTimeFormatter.RFC_1123_DATE_TIME
+                    .format(Instant.ofEpochSecond(nowSec).atOffset(ZoneOffset.UTC));
+            cachedDateEpochSecond = nowSec;
+        }
+        return cachedDateHeader;
     }
 }

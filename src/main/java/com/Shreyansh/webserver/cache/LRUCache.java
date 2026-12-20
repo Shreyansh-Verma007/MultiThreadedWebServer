@@ -51,17 +51,27 @@ public class LRUCache {
 
     public static class CachedFile {
         public final byte[] data;
+        public final byte[] gzipData;
         public final String contentType;
         public final String etag;
 
         public CachedFile(byte[] data, String contentType) {
-            this(data, contentType, computeEtag(data));
+            this(data, contentType, computeEtag(data), null);
         }
 
         public CachedFile(byte[] data, String contentType, String etag) {
+            this(data, contentType, etag, null);
+        }
+
+        public CachedFile(byte[] data, String contentType, String etag, byte[] gzipData) {
             this.data = data;
             this.contentType = contentType;
             this.etag = etag;
+            this.gzipData = gzipData;
+        }
+
+        long byteSize() {
+            return (data != null ? data.length : 0L) + (gzipData != null ? gzipData.length : 0L);
         }
     }
 
@@ -93,16 +103,16 @@ public class LRUCache {
 
     private void insertToFront(Node node) {
         map.put(node.key, node);
-        if (node.file != null && node.file.data != null) {
-            currentBytes += node.file.data.length;
+        if (node.file != null) {
+            currentBytes += node.file.byteSize();
         }
         attachToFront(node);
     }
 
     private void remove(Node node) {
         map.remove(node.key);
-        if (node.file != null && node.file.data != null) {
-            currentBytes -= node.file.data.length;
+        if (node.file != null) {
+            currentBytes -= node.file.byteSize();
         }
         detach(node);
     }
@@ -123,20 +133,25 @@ public class LRUCache {
     }
 
     public synchronized void put(String key, byte[] value, String contentType, String etag) {
+        put(key, value, contentType, etag, null);
+    }
+
+    public synchronized void put(String key, byte[] value, String contentType, String etag, byte[] gzipData) {
         if (value == null) {
+            return;
+        }
+        long entryBytes = value.length + (gzipData != null ? gzipData.length : 0L);
+        // Check budget before removing an existing key so oversized replacements do not drop valid entries
+        if (entryBytes > maxBytes) {
             return;
         }
         if (map.containsKey(key)) {
             remove(map.get(key));
         }
-        // Skip entries larger than the entire cache budget to avoid thrashing
-        if (value.length > maxBytes) {
-            return;
-        }
-        while (!map.isEmpty() && (map.size() >= capacity || currentBytes + value.length > maxBytes)) {
+        while (!map.isEmpty() && (map.size() >= capacity || currentBytes + entryBytes > maxBytes)) {
             remove(tail.prev);
         }
-        Node node = new Node(key, new CachedFile(value, contentType, etag));
+        Node node = new Node(key, new CachedFile(value, contentType, etag, gzipData));
         insertToFront(node);
     }
 

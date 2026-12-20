@@ -1,5 +1,8 @@
 package com.Shreyansh.webserver.cache;
 
+import com.Shreyansh.webserver.http.HttpResponse;
+
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URLDecoder;
@@ -8,12 +11,14 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Logger;
 
 public class StaticFileHandler {
     private static final Logger LOGGER = Logger.getLogger(StaticFileHandler.class.getName());
     private static final String STATIC_DIRECTORY = "src/main/resources";
     private final LRUCache cache;
+    private final ConcurrentHashMap<String, Object> inFlightLocks = new ConcurrentHashMap<>();
 
     private static final long MAX_FILE_SIZE = 52_428_800;
 
@@ -34,6 +39,22 @@ public class StaticFileHandler {
             return cachedFile;
         }
 
+        // Single-flight load per path to prevent cold-cache stampedes on large assets
+        Object lock = inFlightLocks.computeIfAbsent(cleanPath, k -> new Object());
+        try {
+            synchronized (lock) {
+                LRUCache.CachedFile rechecked = cache.get(cleanPath);
+                if (rechecked != null) {
+                    return rechecked;
+                }
+                return loadAndCache(requestPath, cleanPath);
+            }
+        } finally {
+            inFlightLocks.remove(cleanPath, lock);
+        }
+    }
+
+    private LRUCache.CachedFile loadAndCache(String requestPath, String cleanPath) throws IOException {
         String relativePath = cleanPath.startsWith("/") ? cleanPath.substring(1) : cleanPath;
         if (relativePath.isEmpty()) {
             return null;
@@ -68,8 +89,8 @@ public class StaticFileHandler {
             if (!normalizedRelative.endsWith("/")) {
                 try (InputStream is = getClass().getClassLoader().getResourceAsStream(normalizedRelative)) {
                     if (is != null) {
-                        byte[] data = is.readNBytes((int) MAX_FILE_SIZE + 1);
-                        if (data.length > MAX_FILE_SIZE) {
+                        byte[] data = readBounded(is, MAX_FILE_SIZE);
+                        if (data == null) {
                             LOGGER.warning("Classpath resource too large to serve: " + cleanPath);
                             return null;
                         }
@@ -85,10 +106,27 @@ public class StaticFileHandler {
         }
 
         String contentType = determineContentType(cleanPath);
-        LRUCache.CachedFile cached = new LRUCache.CachedFile(fileBytes, contentType);
-        cache.put(cleanPath, fileBytes, contentType, cached.etag);
+        byte[] gzipData = HttpResponse.tryGzip(fileBytes, contentType);
+        LRUCache.CachedFile cached = new LRUCache.CachedFile(
+                fileBytes, contentType, LRUCache.computeEtag(fileBytes), gzipData);
+        cache.put(cleanPath, fileBytes, contentType, cached.etag, gzipData);
 
         return cached;
+    }
+
+    private static byte[] readBounded(InputStream is, long maxBytes) throws IOException {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        byte[] buffer = new byte[8192];
+        long total = 0;
+        int read;
+        while ((read = is.read(buffer)) != -1) {
+            total += read;
+            if (total > maxBytes) {
+                return null;
+            }
+            baos.write(buffer, 0, read);
+        }
+        return baos.toByteArray();
     }
 
     private String sanitizeAndDecodePath(String rawPath) {
@@ -123,10 +161,10 @@ public class StaticFileHandler {
         }
         String extension = path.substring(idx + 1).toLowerCase();
         return switch (extension) {
-            case "html" -> "text/html";
-            case "css" -> "text/css";
-            case "js" -> "application/javascript";
-            case "json" -> "application/json";
+            case "html" -> "text/html; charset=UTF-8";
+            case "css" -> "text/css; charset=UTF-8";
+            case "js" -> "application/javascript; charset=UTF-8";
+            case "json" -> "application/json; charset=UTF-8";
             case "png" -> "image/png";
             case "jpg", "jpeg" -> "image/jpeg";
             case "gif" -> "image/gif";
@@ -136,8 +174,8 @@ public class StaticFileHandler {
             case "woff2" -> "font/woff2";
             case "ttf" -> "font/ttf";
             case "pdf" -> "application/pdf";
-            case "xml" -> "application/xml";
-            case "txt" -> "text/plain";
+            case "xml" -> "application/xml; charset=UTF-8";
+            case "txt" -> "text/plain; charset=UTF-8";
             default -> "application/octet-stream";
         };
     }

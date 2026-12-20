@@ -90,7 +90,14 @@ public class Router {
                 if (pathParams == null) {
                     pathParams = new HashMap<>();
                 }
-                pathParams.put(next.getParamName(), URLDecoder.decode(segment, StandardCharsets.UTF_8));
+                String decoded;
+                try {
+                    // Preserve literal '+' characters per RFC 3986 path segment semantics
+                    decoded = URLDecoder.decode(segment.replace("+", "%2B"), StandardCharsets.UTF_8);
+                } catch (IllegalArgumentException e) {
+                    return jsonError(HttpStatus.BAD_REQUEST, "Malformed URL encoding in path");
+                }
+                pathParams.put(next.getParamName(), decoded);
             }
             currentNode = next;
         }

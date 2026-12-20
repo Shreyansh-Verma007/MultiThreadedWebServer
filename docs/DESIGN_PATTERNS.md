@@ -22,13 +22,19 @@ This document maps the design patterns used in `MultithreadedWebServer` and reco
 
 - **`Server` → `RateLimiter` metrics lookup (`filterChain.findFilter(RateLimiter.class)`):** lets the metrics observer log rate-limiter counters without polluting the `Filter` interface. Acceptable at this size, though a generic `Filter` stats hook would decouple it further.
 - **`StaticFileHandler` fallback inside `RequestProcessor`:** ties static serving to `404` responses from `Router` for `GET`/`HEAD` requests. Keeps the `Router` focused purely on dynamic routes, at the cost of checking the `Trie` before static files.
-- **No external JSON library:** `JsonUtil` handles flat top-level string extraction and full JSON string escaping so the runtime stays at zero dependencies. Nested objects/arrays or non-string fields are intentionally out of scope for the demo controller.
+- **No external JSON library:** `JsonUtil` handles flat top-level string extraction (safely skipping nested objects/arrays and quoted commas) and full JSON string escaping so the runtime stays at zero dependencies.
 
 ## Invariants & Implementation Notes
 
 - **`RateLimiter.Bucket.lastReset` is `volatile`:** the single-flight GC loop scans bucket timestamps without acquiring each bucket's monitor, while request threads update `lastReset` under `synchronized (bucket)`.
-- **`LRUCache.Node` holds `CachedFile` directly:** `get()` moves the node via pointer relinking (`detach` / `attachToFront`) without mutating the `HashMap`, recalculating byte totals, or allocating a new wrapper object.
+- **`LRUCache.Node` holds `CachedFile` directly (including optional pre-compressed `gzipData`):** `get()` moves the node via pointer relinking (`detach` / `attachToFront`) without mutating the `HashMap`, recalculating byte totals, or allocating a new wrapper object.
 - **`Router` shares `jsonError(HttpStatus, String)`:** `405` and `500` responses use a single JSON error builder, and `registerMethod` handles both `InvocationTargetException` and reflection errors in one path.
 - **`StaticFileHandler.STATIC_DIRECTORY` is `static final`:** all handler instances share the same root directory constant.
 - **Shared controller JSON helper:** `JsonUtil` centralizes JSON escaping, UTF-8 body decoding, and flat field extraction across `DemoItemController` and `RequestInspectController`.
 - **Public API retained for external callers:** `LRUCache.remove(String key)` and the 4-argument `RequestProcessor(Socket, Router, FilterChain, StaticFileHandler)` constructor provide cache invalidation and metrics-free execution.
+
+## Related Docs
+
+- [README](../README.md) — quick start, endpoints, and project structure
+- [Architecture & Implementation](ARCHITECTURE.md) — request lifecycle and subsystem internals
+- [Performance & Concurrency](PERFORMANCE.md) — complexity, limits, bottlenecks, and benchmarks

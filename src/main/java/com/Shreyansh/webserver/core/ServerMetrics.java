@@ -9,6 +9,7 @@ public class ServerMetrics {
     private final AtomicInteger activeRequests = new AtomicInteger(0);
     private final LongAdder rejectedRequests = new LongAdder();
     private final LongAdder status2xx = new LongAdder();
+    private final LongAdder status3xx = new LongAdder();
     private final LongAdder status4xx = new LongAdder();
     private final LongAdder status5xx = new LongAdder();
     private final LongAdder totalLatencyNanos = new LongAdder();
@@ -29,6 +30,8 @@ public class ServerMetrics {
 
         if (statusCode >= 200 && statusCode < 300) {
             status2xx.increment();
+        } else if (statusCode >= 300 && statusCode < 400) {
+            status3xx.increment();
         } else if (statusCode >= 400 && statusCode < 500) {
             status4xx.increment();
         } else if (statusCode >= 500) {
@@ -54,6 +57,10 @@ public class ServerMetrics {
 
     public long getStatus2xx() {
         return status2xx.sum();
+    }
+
+    public long getStatus3xx() {
+        return status3xx.sum();
     }
 
     public long getStatus4xx() {
