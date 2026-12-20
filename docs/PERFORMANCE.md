@@ -103,20 +103,79 @@ Captured with [`ServerBenchmark`](../src/test/java/com/Shreyansh/webserver/bench
 - **Tail latency grows under high concurrency:** `GET /api/items` scales to `221,192 req/s` at 32 clients with `p50` flat at `0.05 ms`, while `p99` rises from `0.16 ms` (8 clients) to `4.30 ms` (64 clients) due to contention and scheduling on loopback.
 - **Static asset footprint:** `src/main/resources` includes `pc.jpg` (~`925 KiB`) and `tech.jpg` (~`10.1 MiB`), so serving both populates ~`11 MiB` inside the `64 MiB` `LRUCache` budget.
 
+## Sustained Dynamic Stress Test (`ServerStressTest`)
+
+Captured with [`ServerStressTest`](../src/test/java/com/Shreyansh/webserver/benchmark/ServerStressTest.java), a duration-based stress runner that **dynamically scales** its configuration to the host machine's CPU cores and max heap (`availableProcessors`, `maxMemory`):
+
+- **`serverPoolSize`:** `clamp(cores * 5, 16, 200)` (`100` on 20 cores, matching `Main.java`; `queueCapacity = max(poolSize * 4, 256)`)
+- **`endpointClients`:** `clamp(cores * 2, 4, serverPoolSize)` (`40` on 20 cores)
+- **`largeAssetClients`:** scaled by both cores and max heap (`16` on 20 cores / 4 GB heap; skipped if max heap `< 128 MB`)
+- **`concurrencySweep`:** sorted unique set covering `1`, `cores/2`, `cores`, `cores*2`, `cores*3`, `poolSize`, `1.25 * poolSize` (queued), and `2 * poolSize` (oversubscribed)
+- **`conn/req` churn:** `clamp(cores, 2, 16)` clients × `clamp(cores * 200, 1000, 8000)` requests (capped to avoid exhausting OS ephemeral ports in `TIME_WAIT`)
+- **Overrides:** `-Dstress.warmupMs=<ms>` (`1500`), `-Dstress.measureMs=<ms>` (`4000`), `-Dstress.poolSize=<n>`
+
+> On Windows, proactive keep-alive socket recycling (every 95 requests, below `MAX_KEEP_ALIVE_REQUESTS = 100`) uses `SO_LINGER(true, 0)` to send TCP `RST` and prevent ephemeral port exhaustion in `TIME_WAIT` across multi-million-request runs. `ProcCPU` is measured via `OperatingSystemMXBean.getProcessCpuTime()` delta divided by `(wallNanos * cores)`.
+
+### Dynamic Config & Environment
+- **JVM:** Java `21.0.13.1` (Microsoft), max heap `4002 MB`
+- **OS / CPU:** Windows 11 `10.0` (`amd64`), `20` logical processors
+- **Derived config:** `poolSize = 100`, `queueCapacity = 400`, `endpointClients = 40`, `largeAssetClients = 16`, `conn/req = 16 × 4000`, `sweep = [1, 10, 20, 40, 60, 100, 125, 200]`, `warmup = 1500 ms`, `measure = 4000 ms`
+
+### Sustained Endpoint Stress (40 clients unless noted)
+
+| Scenario | Clients | Total Reqs | Errors | Throughput (req/s) | Avg (ms) | p50 (ms) | p95 (ms) | p99 (ms) | Max (ms) | ProcCPU | HeapUsed MB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `GET /api/status` (keep-alive) | 40 | 934,815 | 0 | 233,152 | 0.164 | 0.060 | 0.310 | 2.980 | 65.56 | 85.7% | 215 |
+| `GET /api/items` (filtered, keep-alive) | 40 | 906,471 | 0 | 226,197 | 0.170 | 0.060 | 0.330 | 3.180 | 89.07 | 87.8% | 331 |
+| `GET /index.html` (LRU hit, keep-alive) | 40 | 981,151 | 0 | 244,406 | 0.157 | 0.060 | 0.320 | 2.880 | 87.84 | 84.6% | 306 |
+| `GET /index.html` (gzip, keep-alive) | 40 | 953,500 | 0 | 238,005 | 0.161 | 0.060 | 0.320 | 3.000 | 85.21 | 85.4% | 391 |
+| `POST /api/inspect` (plain, keep-alive) | 40 | 894,281 | 0 | 223,027 | 0.173 | 0.060 | 0.370 | 3.320 | 106.52 | 86.4% | 175 |
+| `POST /api/inspect` (gzip, keep-alive) | 40 | 147,234 | 0 | 36,693 | 1.084 | 0.920 | 2.540 | 3.500 | 6.52 | 54.1% | 46 |
+| `GET /pc.jpg` (`925.16 KiB`, keep-alive) | 16 | 78,195 | 0 | 19,539 (~17.2 GiB/s) | 0.812 | 0.750 | 1.600 | 2.680 | 41.99 | 91.1% | 227 |
+| `GET /api/status` (conn/req churn) | 16 | 4,000 | 0 | 12,894 | 1.234 | 1.200 | 1.640 | 2.400 | 3.62 | 28.5% | 416 |
+
+### Dynamic Concurrency Sweep (`GET /api/items`, keep-alive)
+
+| Clients | Total Reqs | Errors | Throughput (req/s) | Avg (ms) | p50 (ms) | p95 (ms) | p99 (ms) | Max (ms) | ProcCPU | HeapUsed MB |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 85,784 | 0 | 21,444 | 0.044 | 0.040 | 0.090 | 0.160 | 2.11 | 6.1% | 232 |
+| 10 | 635,313 | 0 | 158,710 | 0.060 | 0.060 | 0.100 | 0.140 | 9.93 | 62.9% | 398 |
+| 20 | 774,597 | 0 | 193,424 | 0.099 | 0.060 | 0.190 | 1.110 | 89.13 | 74.2% | 150 |
+| 40 | 878,138 | 0 | 218,966 | 0.176 | 0.060 | 0.340 | 3.380 | 97.25 | 84.3% | 278 |
+| 60 | 911,200 | 0 | 227,266 | 0.258 | 0.060 | 0.400 | 5.780 | 109.61 | 86.0% | 376 |
+| 100 | 835,350 | 0 | 208,569 | 0.472 | 0.060 | 0.420 | 15.800 | 115.75 | 81.8% | 163 |
+| 125 | 891,780 | 0 | 221,016 | 0.554 | 0.060 | 0.400 | 23.100 | 146.02 | 86.5% | 456 |
+| 200 | 862,756 | 0 | 214,874 | 0.924 | 0.060 | 0.360 | 56.700 | 142.88 | 85.0% | 256 |
+
+### Resource Totals (83 s run)
+
+| Metric | Measurement |
+|---|---|
+| Total requests served | **>14.1M** (`14,101,451` logged by `ServerMetrics` before final `4,000` `conn/req` batch), **0 errors**, **0 `503` rejections** |
+| Peak process CPU | **91.1%** (`GET /pc.jpg`) / **87.8%** (`GET /api/items`, 40 clients) across 20 logical cores (client + server in same JVM) |
+| GC overhead | `633` collections, **`993 ms`** total GC time (~`1.2%` of wall time) |
+| Peak JVM threads | `309` |
+| `LRUCache` | `2` entries (`947,987 B`), `2,712,572` hits / `43` misses (**100.00%** rounded hit rate) |
+| JVM heap (end) | `416 MB` used / `776 MB` committed / `4002 MB` max |
+
 ## How to Reproduce
 
-Run the in-process benchmark runner (excluded from `./gradlew test` since it has no `@Test` annotations):
+Run the in-process benchmark or dynamic stress test (both excluded from `./gradlew test` since neither has `@Test` annotations):
 
 ```powershell
 # Windows PowerShell
 .\gradlew.bat testClasses
 java -cp "build\classes\java\main;build\classes\java\test;build\resources\main" com.Shreyansh.webserver.benchmark.ServerBenchmark
+java -cp "build\classes\java\main;build\classes\java\test;build\resources\main" com.Shreyansh.webserver.benchmark.ServerStressTest
+# Optional overrides: -Dstress.warmupMs=2000 -Dstress.measureMs=8000 -Dstress.poolSize=100
 ```
 
 ```bash
 # macOS / Linux (if gradlew is not executable, run: chmod +x gradlew)
 ./gradlew testClasses
 java -cp "build/classes/java/main:build/classes/java/test:build/resources/main" com.Shreyansh.webserver.benchmark.ServerBenchmark
+java -cp "build/classes/java/main:build/classes/java/test:build/resources/main" com.Shreyansh.webserver.benchmark.ServerStressTest
+# Optional overrides: -Dstress.warmupMs=2000 -Dstress.measureMs=8000 -Dstress.poolSize=100
 ```
 
 For live monitoring of the full server (`Main`, with `RateLimiter` enabled):
